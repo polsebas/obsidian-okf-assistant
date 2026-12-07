@@ -1,0 +1,12 @@
+---
+description: Estándares Python del paquete — tipado estricto, modelos congelados y escritura atómica de notas.
+globs: ["**/*.py"]
+alwaysApply: false
+---
+
+# Estándares Python
+
+- `from __future__ import annotations` en todos los módulos.
+- Modelos de dominio inmutables en Pydantic v2 (`ConfigDict(frozen=True)`), con tipado estricto compatible con `mypy --strict`.
+- Prohibido escribir notas con `open(..., "w")` directo sobre el destino. Usar escritura atómica: `tempfile` en el mismo directorio, `fsync` y `os.replace`.
+- Excepciones de dominio tipadas. Nunca `except Exception: pass`.

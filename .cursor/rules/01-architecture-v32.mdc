@@ -1,0 +1,13 @@
+---
+description: Invariantes de arquitectura v3.2 — muros en código, ejecución con aprobación, memoria y límites del vault.
+globs: ["**/*"]
+alwaysApply: true
+---
+
+# Arquitectura v3.2
+
+- **Wall vs. Advisory:** las garantías de seguridad y de negocio viven en código (Tool Gateway, PEP/PDP, ValidationEngine). Un prompt no alcanza para hacerlas cumplir.
+- **Escalera 1.0:** las operaciones deterministas y las mutaciones van en código determinista. El LLM solo razona en tramos abiertos.
+- **Approval-Gated Execution:** toda mutación fuera de `Inbox/` o sobre notas existentes sigue `PREPARED → APPROVED → DISPATCHED` con `command_id`, `approved_payload_hash`, TTL, consumo único y verificación optimista por `expected_sha256`. Ante `UNCERTAIN`, prohibido el reintento ciego; reconciliar con *read-after-write*.
+- **Memoria (Bloque 3):** separar los registros semánticos (`M_fac`) de los eventos operativos del Ledger (`TOOL_FAILED`, `TOOL_REJECTED`, `TOOL_TIMEOUT`). Aplicar `Redact → Truncate → Persist` antes de escribir en `M_pas`. Respaldar PPR con SQLite FTS5 (BM25).
+- **Límites del vault:** no inicializar Git ni ejecutar comandos `git` dentro del vault del usuario. No arrastrar dependencias pesadas (`torch`, `sentence-transformers`, `chromadb` con ONNX).

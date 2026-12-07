@@ -1,0 +1,16 @@
+---
+description: Flujo Spec-Driven Development, alcance de cada PR y puertas de calidad obligatorias.
+globs: ["**/*"]
+alwaysApply: true
+---
+
+# Flujo del arquitecto
+
+- No escribir código de producción sin una spec aprobada en `specs/SPEC-<module>.md` y una tarea explícita en `tasks/`.
+- Mantener cada PR pequeño y acotado a un solo módulo de `CAPABILITY_MAP.md`.
+- Antes de dar por terminada cualquier tarea, ejecutar y dejar en verde:
+  - `uv run ruff check`
+  - `uv run mypy --strict src`
+  - `uv run pytest`
+  - `uv run python scripts/check_orphan_skills.py`
+- No agregar dependencias externas ni modificar contratos públicos (`concept_id`, `chunk_id`, schemas de borde) sin autorización explícita del Arquitecto.
