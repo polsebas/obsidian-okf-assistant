@@ -15,6 +15,8 @@ uv run python scripts/check_orphan_skills.py
 
 ## T1 — Modelos y fixtures
 
+Estado: completada.
+
 Modelos congelados y el vault de prueba en disco. Sin parsear, sin escribir, sin borrar.
 
 Criterios de aceptación:
@@ -46,6 +48,8 @@ uv run pytest tests/vault/test_models.py
 ```
 
 ## T2 — Parser y chunking
+
+Estado: completada.
 
 Depende de T1. Lee fixtures y arma `Note` y `ConceptChunk`. No valida reglas de negocio ni escribe.
 
