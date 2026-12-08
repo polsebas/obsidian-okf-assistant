@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from obsidian_okf_assistant.vault.errors import VaultPathError
 from obsidian_okf_assistant.vault.models import LinkKind
 from obsidian_okf_assistant.vault.parse import MISSING_FRONTMATTER, parse_note
 
@@ -59,6 +60,20 @@ def test_con_links_extracts_markdown_wikilink_and_embed(fixture_vault: Path) -> 
     assert (LinkKind.MARKDOWN, "https://example.com/a") in extracted
     assert (LinkKind.WIKILINK, "beta") in extracted
     assert (LinkKind.EMBED, "otros/gamma") in extracted
+
+
+def test_parser_reports_unreadable_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    target = vault / "a.md"
+    target.write_text("hola\n", encoding="utf-8")
+
+    def boom(self: Path) -> bytes:
+        raise OSError("denied")
+
+    monkeypatch.setattr(Path, "read_bytes", boom)
+    with pytest.raises(VaultPathError):
+        parse_note(vault, Path("a.md"))
 
 
 def test_parser_does_not_inject_uuid(fixture_vault: Path) -> None:

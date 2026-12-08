@@ -42,6 +42,7 @@ class Note(BaseModel):
     tipo: str | None = None
     links: tuple[Link, ...] = ()
     warnings: tuple[str, ...] = ()
+    invalid_fields: tuple[str, ...] = ()
 
 
 class ConceptChunk(BaseModel):

@@ -78,6 +78,8 @@ uv run pytest tests/vault/test_parse.py tests/vault/test_chunks.py
 
 ## T3 — Validator y audit
 
+Estado: completada.
+
 Depende de T2. `ValidationEngine` acepta o rechaza. `audit_unlinked` solo lee.
 
 Criterios de aceptación:
@@ -103,6 +105,8 @@ uv run pytest tests/vault/test_validate.py tests/vault/test_audit.py
 
 ## T4 — Writer atómico y VaultRepository
 
+Estado: completada.
+
 Depende de T1, T2 y T3. Única tarea que muta un vault de prueba.
 
 Criterios de aceptación:
@@ -110,7 +114,7 @@ Criterios de aceptación:
 - `write_note_atomic` publica con un temporal en el mismo directorio, `fsync` y `os.replace`. No hay `open(destino, "w")` sobre la nota.
 - Si el destino existía, el backup en `.assistant/backups/` es copia byte a byte del contenido previo, y `WriteResult` trae el diff unificado. Un fallo anterior al `os.replace` deja el destino intacto.
 - `VaultRepository.preview_write` valida y devuelve `WritePreview` (diff, `proposed_sha256`, `payload_hash`) sin modificar disco.
-- `expected_sha256` en `None` exige archivo ausente. Un hash exige esos bytes. Si el archivo no existe cuando se esperaba, existe cuando no se esperaba, o el SHA-256 no coincide, `write_note_atomic` y `VaultRepository.delete` levantan `VaultConflictError` sin tocar disco ni `.trash/`.
+- En `WriteRequest`, `expected_sha256 is None` afirma creación (si ya existe → `VaultConflictError`) y un `str` exige el SHA-256 actual (si no existe o cambió → `VaultConflictError`). En `DeleteRequest`, un `str` exige ese SHA-256 y `None` solo exige que el archivo exista. El conflicto no toca disco ni `.trash/`.
 - `VaultRepository.delete` con `command_id` válido y precondición cumplida copia la nota a `.assistant/backups/{command_id}/<source_path>`, verifica el sha256 contra el origen y mueve el archivo a `.trash/<source_path>`.
 - Si el sha256 del backup no coincide, o si `.trash/<source_path>` ya existe, o si `command_id` no matchea `^[A-Za-z0-9._-]+$`, el origen sigue en su path. En el caso del sha256, no queda archivo nuevo en `.trash/`.
 - El borrado no usa la papelera del sistema operativo ni comandos `git`.

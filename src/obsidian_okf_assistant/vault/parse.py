@@ -21,14 +21,23 @@ _MARKDOWN_LINK = re.compile(r"(?<!!)\[([^\]\n]*)\]\(([^)\n]+)\)")
 def parse_note(vault_root: Path, relative_path: Path) -> Note:
     """Lee una nota. Sin frontmatter asigna ``type='note'`` y emite WARNING."""
     source_path = relative_path.as_posix()
+    file_path = resolve_inside_vault(vault_root, source_path)
+    return parse_text(source_path, _read_utf8(file_path))
+
+
+def parse_text(source_path: str, text: str) -> Note:
+    """Arma una ``Note`` desde texto ya leído, sin tocar el disco."""
     concept_id = concept_id_from_source_path(source_path)
-    file_path = _resolve_inside(vault_root, source_path)
-    text = _read_utf8(file_path)
     present, metadata, body = _split_frontmatter(text)
     warnings: tuple[str, ...] = ()
+    invalid: list[str] = []
     if present:
-        note_type = _string_value(metadata, "type")
-        tipo = _string_value(metadata, "tipo")
+        note_type, type_invalid = _optional_string(metadata, "type")
+        tipo, tipo_invalid = _optional_string(metadata, "tipo")
+        if type_invalid:
+            invalid.append("type")
+        if tipo_invalid:
+            invalid.append("tipo")
     else:
         note_type = "note"
         tipo = None
@@ -43,7 +52,20 @@ def parse_note(vault_root: Path, relative_path: Path) -> Note:
         tipo=tipo,
         links=extract_links(body),
         warnings=warnings,
+        invalid_fields=tuple(invalid),
     )
+
+
+def resolve_inside_vault(vault_root: Path, source_path: str) -> Path:
+    """Resuelve ``source_path`` y exige que el resultado quede dentro del vault."""
+    concept_id_from_source_path(source_path)
+    root = vault_root.resolve()
+    candidate = (root / source_path).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise VaultPathError(f"fuera del vault: {source_path}") from exc
+    return candidate
 
 
 def extract_links(body: str) -> tuple[Link, ...]:
@@ -63,16 +85,6 @@ def extract_links(body: str) -> tuple[Link, ...]:
         )
     found.sort(key=lambda item: item[0])
     return tuple(link for _, link in found)
-
-
-def _resolve_inside(vault_root: Path, source_path: str) -> Path:
-    root = vault_root.resolve()
-    candidate = (root / source_path).resolve()
-    try:
-        candidate.relative_to(root)
-    except ValueError as exc:
-        raise VaultPathError(f"fuera del vault: {source_path}") from exc
-    return candidate
 
 
 def _read_utf8(path: Path) -> str:
@@ -115,8 +127,10 @@ def _load_mapping(raw_fm: str) -> dict[str, object]:
     return metadata
 
 
-def _string_value(metadata: dict[str, object], key: str) -> str | None:
-    value = metadata.get(key)
+def _optional_string(metadata: dict[str, object], key: str) -> tuple[str | None, bool]:
+    if key not in metadata:
+        return None, False
+    value = metadata[key]
     if isinstance(value, str) and value != "":
-        return value
-    return None
+        return value, False
+    return None, True

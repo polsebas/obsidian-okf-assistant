@@ -142,9 +142,9 @@ No corrige el archivo. No escribe.
 
 Puente para Approval-Gated Execution en `agent-core`. `WriteRequest` y `DeleteRequest` llevan `expected_sha256: str | None = None`.
 
-- `None` afirma que el archivo no existe. Si existe, `write_note_atomic` y `VaultRepository.delete` levantan `VaultConflictError` y no tocan el disco ni `.trash/`.
-- Un string afirma el SHA-256 hexadecimal de los bytes actuales. Si el archivo no existe o el hash no coincide, abortan igual: sin temporal, sin backup y sin movimiento a `.trash/`.
-- El control corre antes de cualquier mutación.
+- En `WriteRequest`, `None` afirma creación nueva. Si el archivo ya existe, `write_note_atomic` y `preview_write` levantan `VaultConflictError`. Un string exige el SHA-256 hexadecimal de los bytes actuales. Si el archivo no existe o el hash no coincide, `VaultConflictError`.
+- En `DeleteRequest`, `None` solo exige que el archivo exista. Un string exige el SHA-256 hexadecimal de los bytes actuales. Si no existe o no coincide, `VaultConflictError`.
+- El control corre antes de cualquier mutación. Un conflicto no crea temporales, no escribe backups y no toca `.trash/`.
 
 `WritePreview` es Pydantic v2 con `ConfigDict(frozen=True)` y los campos `source_path`, `expected_sha256: str | None`, `proposed_sha256: str`, `unified_diff: str` y `payload_hash: str`.
 

@@ -17,7 +17,7 @@ T1 Modelos y fixtures
 - `chunk_id`: `f"{concept_id}#{heading_slug}@{sha256_8}"` sobre el texto normalizado. Sin ordinal. Sufijo `-2`, `-3` solo en duplicados exactos bajo el mismo encabezado.
 - Nota sin frontmatter: se lee, `type="note"`, `WARNING` `MISSING_FRONTMATTER`. El archivo no se toca.
 - `delete`: backup verificado en `.assistant/backups/{command_id}/` y movimiento a `.trash/<source_path>` del vault.
-- Concurrencia optimista: `expected_sha256` en `WriteRequest` y `DeleteRequest`. `None` afirma que el archivo no existe; un hash afirma esos bytes. Si no cierra, `VaultConflictError` y el disco no se toca. `preview_write` calcula `WritePreview` sin mutar.
+- Concurrencia optimista: en `WriteRequest`, `None` afirma creación y un hash afirma los bytes actuales. En `DeleteRequest`, `None` solo exige que el archivo exista y un hash afirma los bytes actuales. Si no cierra, `VaultConflictError` y el disco no se toca. `preview_write` calcula `WritePreview` sin mutar.
 - Todo escaneo del vault ignora los segmentos de path que empiezan con `.` (`.obsidian/`, `.trash/`, `.assistant/`, `.git/`, etc.).
 
 ## Fuera de este módulo

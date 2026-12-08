@@ -98,6 +98,13 @@ def test_concept_id_strips_md_suffix_only() -> None:
     assert concept_id_from_source_path("projects/alpha/index.md") == "projects/alpha/index"
 
 
+def test_concept_id_rejects_missing_suffix_and_empty_stem() -> None:
+    with pytest.raises(VaultPathError):
+        concept_id_from_source_path("nota.txt")
+    with pytest.raises(VaultPathError):
+        concept_id_from_source_path(".md")
+
+
 @pytest.mark.parametrize(
     "source_path",
     ["projects/a#b.md", "a@b.md", "foo/../bar.md", "../x.md", "a/../../b.md"],
