@@ -30,3 +30,31 @@ T1 Modelos y fixtures
 ## Cierre del módulo
 
 T4 verde, más `uv run ruff check`, `uv run mypy --strict src`, `uv run pytest` y `uv run python scripts/check_orphan_skills.py`. Los criterios de éxito de la spec quedan cubiertos por los tests de T2, T3 y T4.
+
+# Plan — Módulo 2 `memory-engine`
+
+Spec: [`specs/SPEC-memory-engine.md`](../specs/SPEC-memory-engine.md).
+
+```text
+M2-T1 Dependencia, modelos, errores y redacción
+  → M2-T2 SQLite, FTS5 y Execution Ledger
+    → M2-T3 Dos memorias aisladas y sync del vault
+      → M2-T4 Consulta, pruning y scopes de sesión
+```
+
+Cada tarea es un PR. No se abre la siguiente con la anterior en rojo.
+
+## Decisiones que las tareas tienen que respetar
+
+- Dos `GlobalMemoryState(tau=1)` separados: `vault_memory` determinista, sin LLM, y `session_memory` episódica. Los dos viven sobre un solo `.assistant/memory.sqlite3`.
+- `memgraphrag-core` se pinnea por commit y no se instala el extra `chroma`.
+- Una nota sin `scope` en el frontmatter queda en `personal`. `scopes=None` en `query()` significa todos los scopes que la sesión permite.
+- Nada llega a `passages`, `fts_passages` ni `ledger_events` sin `Redact → Truncate → Persist`.
+- El ledger es append-only, separado de `M_fac`, con cadena SHA-256. Si no puede escribirse, la transacción entera se deshace.
+- El BM25 de FTS5 (`unicode61`) es el respaldo léxico de `M_pas`.
+
+## Fuera de este módulo
+
+- Tool Gateway, canales y el plugin de Obsidian.
+- Embeddings, `chromadb`, `onnxruntime`, `sentence-transformers`.
+- Git dentro del vault del usuario.

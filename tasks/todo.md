@@ -1,8 +1,10 @@
-# TODO — Módulo 1 `okf-vault`
+# TODO
 
-Spec: `specs/SPEC-okf-vault.md`. Plan: `tasks/plan.md`.
+Plan: `tasks/plan.md`.
 
-Ninguna tarea escribe en `memory/`, `agent/` ni `channels/`. Ninguna agrega dependencias. Ninguna corre `git` dentro de un vault de prueba.
+Módulo 1: `specs/SPEC-okf-vault.md`. Esas tareas no escriben en `memory/`, `agent/` ni `channels/`, no agregan dependencias y no corren `git` dentro de un vault de prueba.
+
+Módulo 2: `specs/SPEC-memory-engine.md`.
 
 Al cerrar cada tarea, además de su comando:
 
@@ -132,4 +134,105 @@ Verificación:
 
 ```bash
 uv run pytest tests/vault/test_write.py tests/vault/test_repository.py
+```
+
+# Módulo 2 — `memory-engine`
+
+## M2-T1 — Dependencia, modelos, errores y redacción
+
+`memgraphrag-core` pinneado, sin extra `chroma`. Modelos congelados y redacción de secretos. Sin SQLite.
+
+Criterios de aceptación:
+
+- `pyproject.toml` depende de `memgraphrag-core` en el commit pinneado, sin el extra `chroma`. El entorno no instala `chromadb`, `onnxruntime` ni `sentence-transformers`.
+- `MemoryError`, `MemoryPersistenceError`, `RedactionError` y `LedgerIntegrityError` heredan de `MemoryError` en paralelo.
+- `SemanticCategory`, `OperationalEventType`, `EvidenceRef`, `SemanticRecord`, `OperationalEvent`, `PruningReport`, `SyncReport`, `MemoryQuery` y `MemoryQueryResult` son Pydantic v2 con `ConfigDict(frozen=True)`.
+- `redact_secrets` cubre `sk-...`, `ghp_` / `github_pat_`, tokens de Telegram, `Bearer`, bloques `PRIVATE KEY` y pares `password` / `secret` / `token` / `api_key`.
+- `redact_and_truncate` redacta primero y trunca después, con el marcador `...[TRUNCATED]`. Un secreto que cae sobre el borde de `max_chars` no deja texto plano.
+
+Archivos:
+
+- `pyproject.toml`
+- `uv.lock`
+- `src/obsidian_okf_assistant/memory/errors.py`
+- `src/obsidian_okf_assistant/memory/models.py`
+- `src/obsidian_okf_assistant/memory/redaction.py`
+- `tests/memory/test_models.py`
+- `tests/memory/test_redaction.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/memory/test_models.py tests/memory/test_redaction.py
+```
+
+## M2-T2 — SQLite, FTS5 y Execution Ledger
+
+Depende de M2-T1. Persistencia durable. Sin `GlobalMemoryState` ni `query()`.
+
+Criterios de aceptación:
+
+- `SQLiteMemoryStore` abre `.assistant/memory.sqlite3` con `PRAGMA journal_mode = WAL` y `PRAGMA foreign_keys = ON`.
+- Existen `vault_files`, `passages`, `fts_passages` (FTS5 `unicode61`), `semantic_facts` y `ledger_events` (`prev_hash`, `entry_hash`).
+- Toda escritura de texto en `passages`, `fts_passages` y `ledger_events` pasa por `redact_and_truncate`.
+- CRUD transaccional por `namespace` (`vault` / `session`). BM25 filtra por `namespace` y `scopes`. `scopes` vacío no devuelve filas; `None` no filtra scope.
+- Los eventos operativos se listan vigentes según TTL. `verify_ledger_integrity()` recorre la cadena SHA-256 completa.
+- Un fallo de SQLite al escribir `ledger_events` hace rollback y levanta `MemoryPersistenceError`. Una cadena alterada hace fallar la verificación y bloquea el siguiente append con `LedgerIntegrityError`.
+- Reabrir el mismo archivo conserva pasajes, hechos y eventos.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/memory/store.py`
+- `tests/memory/test_store.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/memory/test_store.py
+```
+
+## M2-T3 — Dos memorias aisladas y sync del vault
+
+Depende de M2-T2. No implementar en el mismo paso que M2-T1/M2-T2.
+
+Criterios de aceptación:
+
+- `MemoryEngine` tiene `vault_memory` y `session_memory`, dos `GlobalMemoryState(tau=1)` distintos. `vault_memory` no llama a un LLM.
+- El sync lee notas con `okf-vault`. Sin campo `scope` en el frontmatter, el scope queda `personal`.
+- Los renombres se reconcilian por hash de contenido contra `vault_files`. No se escribe un UUID en la nota.
+- `SyncReport` cuenta altas, bajas, sin cambios y renombres.
+- El sync persiste solo a través de `SQLiteMemoryStore`.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/memory/engine.py`
+- `src/obsidian_okf_assistant/memory/sync.py`
+- `tests/memory/test_sync.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/memory/test_sync.py
+```
+
+## M2-T4 — Consulta, pruning y scopes de sesión
+
+Depende de M2-T3.
+
+Criterios de aceptación:
+
+- `query(MemoryQuery) -> MemoryQueryResult`. `scopes=None` usa todos los scopes que la sesión permite. Una tupla vacía no devuelve nada.
+- `PruningReport` informa `omitted_by_ttl`, `omitted_by_topk_facts`, `omitted_by_topk_passages` y `used_bm25_fallback`.
+- El respaldo léxico de `M_pas` es el BM25 de FTS5. No se carga Chroma ni un modelo de embeddings.
+- Los eventos operativos vencidos por TTL no entran en el resultado y sí entran en `omitted_by_ttl`.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/memory/query.py`
+- `tests/memory/test_query.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/memory/test_query.py
 ```
