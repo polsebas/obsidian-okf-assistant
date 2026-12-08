@@ -1,0 +1,127 @@
+# TODO — Módulo 1 `okf-vault`
+
+Spec: `specs/SPEC-okf-vault.md`. Plan: `tasks/plan.md`.
+
+Ninguna tarea escribe en `memory/`, `agent/` ni `channels/`. Ninguna agrega dependencias. Ninguna corre `git` dentro de un vault de prueba.
+
+Al cerrar cada tarea, además de su comando:
+
+```bash
+uv run ruff check
+uv run mypy --strict src
+uv run pytest
+uv run python scripts/check_orphan_skills.py
+```
+
+## T1 — Modelos y fixtures
+
+Modelos congelados y el vault de prueba en disco. Sin parsear, sin escribir, sin borrar.
+
+Criterios de aceptación:
+
+- `Note`, `Link`, `ConceptChunk`, `ValidationResult`, `WritePreview`, `WriteRequest`, `WriteResult`, `DeleteRequest` y `DeleteResult` son Pydantic v2 con `ConfigDict(frozen=True)`.
+- `WritePreview` tiene `source_path`, `expected_sha256: str | None`, `proposed_sha256: str`, `unified_diff: str` y `payload_hash: str`.
+- `WriteRequest` y `DeleteRequest` tienen `expected_sha256: str | None = None`.
+- `VaultError`, `VaultPathError`, `VaultValidationError` y `VaultWriteError` existen y heredan de `VaultError` en ese orden de declaración. `VaultConflictError(VaultError)` también.
+- `concept_id_from_source_path("projects/alpha.md")` devuelve `projects/alpha`. `Inbox/idea-rapida.md` devuelve `Inbox/idea-rapida`. `projects/alpha/index.md` devuelve `projects/alpha/index`.
+- Un path con `#`, `@` o `..` levanta `VaultPathError`.
+- Las fixtures de abajo existen como archivos UTF-8 y esta tarea no las interpreta.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/vault/models.py`
+- `src/obsidian_okf_assistant/vault/errors.py`
+- `tests/vault/test_models.py`
+- `tests/fixtures/vault/Inbox/idea-rapida.md` (sin frontmatter, con preámbulo y dos encabezados)
+- `tests/fixtures/vault/projects/alpha.md` (`type`)
+- `tests/fixtures/vault/projects/beta.md` (`tipo`)
+- `tests/fixtures/vault/projects/ambos.md` (`type` y `tipo`)
+- `tests/fixtures/vault/projects/con-links.md` (link Markdown, wikilink con alias y ancla, embed)
+- `tests/fixtures/vault/projects/duplicado.md` (el mismo encabezado y el mismo cuerpo dos veces)
+
+Verificación:
+
+```bash
+uv run pytest tests/vault/test_models.py
+```
+
+## T2 — Parser y chunking
+
+Depende de T1. Lee fixtures y arma `Note` y `ConceptChunk`. No valida reglas de negocio ni escribe.
+
+Criterios de aceptación:
+
+- `projects/alpha.md` parsea `type` y su `concept_id` es `projects/alpha`. `projects/beta.md` parsea `tipo`. `projects/ambos.md` conserva los dos.
+- `Inbox/idea-rapida.md` no tiene frontmatter: `type` queda `note`, `tipo` vacío, el resultado trae `MISSING_FRONTMATTER` y el logger `obsidian_okf_assistant.vault` emite WARNING. Los bytes del archivo no cambian.
+- `con-links.md` extrae el link Markdown a nota, el wikilink sin alias ni ancla, y el embed como link de salida.
+- Los `chunk_id` siguen `f"{concept_id}#{heading_slug}@{sha256_8}"` sobre el texto normalizado de la spec. No hay ordinal.
+- En `duplicado.md`, el segundo cuerpo idéntico bajo el mismo encabezado termina en `-2`. El primero no lleva sufijo.
+- El parser no agrega claves al frontmatter y no genera UUIDs.
+- Un `#` dentro de un bloque cercado no abre un chunk.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/vault/parse.py`
+- `src/obsidian_okf_assistant/vault/chunks.py`
+- `tests/vault/test_parse.py`
+- `tests/vault/test_chunks.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/vault/test_parse.py tests/vault/test_chunks.py
+```
+
+## T3 — Validator y audit
+
+Depende de T2. `ValidationEngine` acepta o rechaza. `audit_unlinked` solo lee.
+
+Criterios de aceptación:
+
+- Una nota que el parser marcó `type="note"` por falta de frontmatter pasa el validador.
+- Rechazan: frontmatter presente pero inválido o vacío, `type` que no es string, path fuera del vault, path con `..`, `#` o `@`, archivo que no es UTF-8, byte NUL.
+- El validador no escribe ni corrige la nota.
+- `audit_unlinked` devuelve paths POSIX ordenados. Una nota sin links, y a la que nadie apunta, aparece. Una nota con solo wikilink de salida no aparece. Un wikilink ambiguo no cuenta como entrada del destino y sí cuenta como salida del origen.
+- La auditoría no crea, no mueve y no borra. `audit_unlinked` y cualquier escaneo ignoran todo segmento de path que empiece por `.` (`.obsidian/`, `.trash/`, `.assistant/`, `.git/`, etc.).
+
+Archivos:
+
+- `src/obsidian_okf_assistant/vault/validate.py`
+- `src/obsidian_okf_assistant/vault/audit.py`
+- `tests/vault/test_validate.py`
+- `tests/vault/test_audit.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/vault/test_validate.py tests/vault/test_audit.py
+```
+
+## T4 — Writer atómico y VaultRepository
+
+Depende de T1, T2 y T3. Única tarea que muta un vault de prueba.
+
+Criterios de aceptación:
+
+- `write_note_atomic` publica con un temporal en el mismo directorio, `fsync` y `os.replace`. No hay `open(destino, "w")` sobre la nota.
+- Si el destino existía, el backup en `.assistant/backups/` es copia byte a byte del contenido previo, y `WriteResult` trae el diff unificado. Un fallo anterior al `os.replace` deja el destino intacto.
+- `VaultRepository.preview_write` valida y devuelve `WritePreview` (diff, `proposed_sha256`, `payload_hash`) sin modificar disco.
+- `expected_sha256` en `None` exige archivo ausente. Un hash exige esos bytes. Si el archivo no existe cuando se esperaba, existe cuando no se esperaba, o el SHA-256 no coincide, `write_note_atomic` y `VaultRepository.delete` levantan `VaultConflictError` sin tocar disco ni `.trash/`.
+- `VaultRepository.delete` con `command_id` válido y precondición cumplida copia la nota a `.assistant/backups/{command_id}/<source_path>`, verifica el sha256 contra el origen y mueve el archivo a `.trash/<source_path>`.
+- Si el sha256 del backup no coincide, o si `.trash/<source_path>` ya existe, o si `command_id` no matchea `^[A-Za-z0-9._-]+$`, el origen sigue en su path. En el caso del sha256, no queda archivo nuevo en `.trash/`.
+- El borrado no usa la papelera del sistema operativo ni comandos `git`.
+- `VaultRepository` expone parseo, validación, chunks, escritura, borrado y auditoría delegando en los módulos de T2, T3 y en `write.py`. No reimplementa el parser.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/vault/write.py`
+- `src/obsidian_okf_assistant/vault/repository.py`
+- `src/obsidian_okf_assistant/vault/__init__.py` (reexportar la fachada)
+- `tests/vault/test_write.py`
+- `tests/vault/test_repository.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/vault/test_write.py tests/vault/test_repository.py
+```
