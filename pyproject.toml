@@ -12,6 +12,7 @@ dependencies = [
     "pydantic>=2.7,<3.0",
     "python-frontmatter>=1.1.0",
     "pyyaml>=6.0",
+    "memgraphrag-core @ git+https://github.com/polsebas/memgraphrag-core.git@d18076ca933d4d09104065c465d157f52a503adb",
 ]
 
 [dependency-groups]
@@ -22,6 +23,9 @@ dev = [
     "mypy>=1.11",
     "types-PyYAML>=6.0",
 ]
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/obsidian_okf_assistant"]
@@ -37,3 +41,4 @@ mypy_path = "src"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+addopts = "--import-mode=importlib"

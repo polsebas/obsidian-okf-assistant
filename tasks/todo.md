@@ -140,6 +140,8 @@ uv run pytest tests/vault/test_write.py tests/vault/test_repository.py
 
 ## M2-T1 — Dependencia, modelos, errores y redacción
 
+Estado: completada.
+
 `memgraphrag-core` pinneado, sin extra `chroma`. Modelos congelados y redacción de secretos. Sin SQLite.
 
 Criterios de aceptación:
@@ -167,6 +169,8 @@ uv run pytest tests/memory/test_models.py tests/memory/test_redaction.py
 ```
 
 ## M2-T2 — SQLite, FTS5 y Execution Ledger
+
+Estado: completada.
 
 Depende de M2-T1. Persistencia durable. Sin `GlobalMemoryState` ni `query()`.
 
