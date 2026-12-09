@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import cast
+
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
@@ -46,6 +51,7 @@ def create_app(runtime: AssistantRuntime, *, api_token: str | None = None) -> Fa
     """Arma la app. ``/health`` no pide token. ``/v1/`` sí, si hay secreto."""
     app = FastAPI(title="obsidian-okf-assistant")
     app.state.runtime = runtime
+    app.state.lock = threading.Lock()
     _install_handlers(app)
     app.add_api_route("/health", _health, methods=["GET"], response_model=HealthDTO)
 
@@ -91,33 +97,35 @@ def _health() -> HealthDTO:
 
 
 def _sync(request: Request) -> SyncReportDTO:
-    report = _runtime(request).sync_vault()
+    with _guard(request) as runtime:
+        report = runtime.sync_vault()
     return SyncReportDTO.model_validate(report.model_dump())
 
 
 def _audit(request: Request) -> AuditUnlinkedDTO:
-    paths = _runtime(request).vault.audit_unlinked()
+    with _guard(request) as runtime:
+        paths = runtime.vault.audit_unlinked()
     return AuditUnlinkedDTO(paths=paths)
 
 
 def _turn(body: TurnRequestDTO, request: Request) -> TurnResponseDTO:
-    runtime = _runtime(request)
-    runtime.ensure_task(body.session_id, "obsidian")
-    before = {card.command_id for card in runtime.list_pending_cards()}
-    result = runtime.run_turn(
-        TurnRequest(
-            task_id=body.session_id,
-            origin=TurnOrigin(body.origin),
-            text=body.text,
-            scopes=body.scopes,
+    with _guard(request) as runtime:
+        runtime.ensure_task(body.session_id, "obsidian")
+        before = {card.command_id for card in runtime.list_pending_cards()}
+        result = runtime.run_turn(
+            TurnRequest(
+                task_id=body.session_id,
+                origin=TurnOrigin(body.origin),
+                text=body.text,
+                scopes=body.scopes,
+            )
         )
-    )
-    cards = tuple(
-        _card_dto(card)
-        for card in runtime.list_pending_cards()
-        if card.command_id not in before
-    )
-    found = runtime.memory.query(MemoryQuery(text=body.text, scopes=body.scopes))
+        cards = tuple(
+            _card_dto(card)
+            for card in runtime.list_pending_cards()
+            if card.command_id not in before
+        )
+        found = runtime.memory.query(MemoryQuery(text=body.text, scopes=body.scopes))
     return TurnResponseDTO(
         reply=result.reply,
         cards=cards,
@@ -127,25 +135,37 @@ def _turn(body: TurnRequestDTO, request: Request) -> TurnResponseDTO:
 
 
 def _cards(request: Request) -> CardsListDTO:
-    runtime = _runtime(request)
-    pending = tuple(_card_dto(card) for card in runtime.list_pending_cards())
-    reconciling = tuple(_mutation_dto(item) for item in runtime.list_reconciling_mutations())
+    with _guard(request) as runtime:
+        pending = tuple(_card_dto(card) for card in runtime.list_pending_cards())
+        reconciling = tuple(_mutation_dto(item) for item in runtime.list_reconciling_mutations())
     return CardsListDTO(pending=pending, reconciling=reconciling)
 
 
 def _approve(command_id: str, body: ApproveCardRequestDTO, request: Request) -> MutationDTO:
-    record = _runtime(request).approve_card(command_id, body.actor)
+    with _guard(request) as runtime:
+        record = runtime.approve_card(command_id, body.actor)
     return _mutation_dto(record)
 
 
 def _reject(command_id: str, body: RejectCardRequestDTO, request: Request) -> MutationDTO:
-    record = _runtime(request).reject_card(command_id, body.actor, body.reason)
+    with _guard(request) as runtime:
+        record = runtime.reject_card(command_id, body.actor, body.reason)
     return _mutation_dto(record)
 
 
 def _reconcile(command_id: str, request: Request) -> MutationDTO:
-    record = _runtime(request).reconcile_uncertain(command_id)
+    with _guard(request) as runtime:
+        record = runtime.reconcile_uncertain(command_id)
     return _mutation_dto(record)
+
+
+@contextmanager
+def _guard(request: Request) -> Iterator[AssistantRuntime]:
+    """Serializa el runtime: la conexión SQLite no es segura entre hilos."""
+    runtime = _runtime(request)
+    lock = cast(threading.Lock, request.app.state.lock)
+    with lock:
+        yield runtime
 
 
 def _runtime(request: Request) -> AssistantRuntime:

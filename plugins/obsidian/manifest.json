@@ -1,0 +1,9 @@
+{
+  "id": "obsidian-okf-assistant",
+  "name": "Obsidian OKF Assistant",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Canal de Obsidian para el asistente OKF. No escribe el vault.",
+  "author": "obsidian-okf-assistant",
+  "isDesktopOnly": true
+}

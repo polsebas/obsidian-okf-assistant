@@ -514,7 +514,9 @@ uv run pytest tests/channels/local_api/test_local_api.py
 
 ## M6-T3 — Plugin TypeScript y vitest
 
-Depende de M6-T2. No implementar todavía.
+Estado: completada.
+
+Depende de M6-T2.
 
 Criterios de aceptación:
 
@@ -523,7 +525,9 @@ Criterios de aceptación:
 
 ## M6-T4 — UI del plugin
 
-Depende de M6-T3. No implementar todavía.
+Estado: completada.
+
+Depende de M6-T3.
 
 Criterios de aceptación:
 

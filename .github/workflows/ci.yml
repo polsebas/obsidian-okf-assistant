@@ -33,3 +33,31 @@ jobs:
 
       - name: Skills huérfanas
         run: uv run python scripts/check_orphan_skills.py
+
+  plugin-ts:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: plugins/obsidian
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Instalar Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: plugins/obsidian/package-lock.json
+
+      - name: Instalar el plugin
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Vitest
+        run: npm run test
+
+      - name: Build
+        run: npm run build
