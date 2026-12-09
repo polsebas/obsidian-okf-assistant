@@ -253,6 +253,8 @@ Spec: `specs/SPEC-agent-core.md`.
 
 ## M3-T1 — ollama, modelos, errores y SQLiteRuntimeStore
 
+Estado: completada.
+
 Sin compuerta ni agente. El store valida transiciones.
 
 Criterios de aceptación:
@@ -282,6 +284,8 @@ uv run pytest tests/agent/test_models.py tests/agent/test_state_store.py
 ```
 
 ## M3-T2 — SkillsLoader y ModelLadder
+
+Estado: completada.
 
 Depende de M3-T1. Cien por ciento offline.
 

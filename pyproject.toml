@@ -13,6 +13,7 @@ dependencies = [
     "python-frontmatter>=1.1.0",
     "pyyaml>=6.0",
     "memgraphrag-core @ git+https://github.com/polsebas/memgraphrag-core.git@d18076ca933d4d09104065c465d157f52a503adb",
+    "ollama>=0.4",
 ]
 
 [dependency-groups]
@@ -39,7 +40,18 @@ strict = true
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
-module = ["memgraphrag_core", "memgraphrag_core.*", "networkx", "networkx.*", "numpy", "numpy.*"]
+module = [
+    "memgraphrag_core",
+    "memgraphrag_core.*",
+    "networkx",
+    "networkx.*",
+    "numpy",
+    "numpy.*",
+    "agno",
+    "agno.*",
+    "ollama",
+    "ollama.*",
+]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
