@@ -38,6 +38,10 @@ target-version = "py311"
 strict = true
 mypy_path = "src"
 
+[[tool.mypy.overrides]]
+module = ["memgraphrag_core", "memgraphrag_core.*", "networkx", "networkx.*", "numpy", "numpy.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]

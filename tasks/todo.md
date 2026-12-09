@@ -197,7 +197,9 @@ uv run pytest tests/memory/test_store.py
 
 ## M2-T3 — Dos memorias aisladas y sync del vault
 
-Depende de M2-T2. No implementar en el mismo paso que M2-T1/M2-T2.
+Estado: completada.
+
+Depende de M2-T2.
 
 Criterios de aceptación:
 
@@ -209,17 +211,18 @@ Criterios de aceptación:
 
 Archivos:
 
-- `src/obsidian_okf_assistant/memory/engine.py`
-- `src/obsidian_okf_assistant/memory/sync.py`
-- `tests/memory/test_sync.py`
+- `src/obsidian_okf_assistant/memory/vault_sync.py`
+- `tests/memory/test_vault_sync.py`
 
 Verificación:
 
 ```bash
-uv run pytest tests/memory/test_sync.py
+uv run pytest tests/memory/test_vault_sync.py
 ```
 
 ## M2-T4 — Consulta, pruning y scopes de sesión
+
+Estado: completada.
 
 Depende de M2-T3.
 
@@ -232,11 +235,14 @@ Criterios de aceptación:
 
 Archivos:
 
-- `src/obsidian_okf_assistant/memory/query.py`
-- `tests/memory/test_query.py`
+- `src/obsidian_okf_assistant/memory/retriever.py`
+- `src/obsidian_okf_assistant/memory/engine.py`
+- `src/obsidian_okf_assistant/memory/__init__.py`
+- `tests/memory/test_retriever.py`
+- `tests/memory/test_engine.py`
 
 Verificación:
 
 ```bash
-uv run pytest tests/memory/test_query.py
+uv run pytest tests/memory/test_retriever.py tests/memory/test_engine.py
 ```

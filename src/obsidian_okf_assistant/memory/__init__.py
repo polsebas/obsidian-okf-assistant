@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from obsidian_okf_assistant.memory.engine import MemoryEngine as MemoryEngine
 from obsidian_okf_assistant.memory.errors import LedgerIntegrityError as LedgerIntegrityError
 from obsidian_okf_assistant.memory.errors import MemoryError as MemoryError
 from obsidian_okf_assistant.memory.errors import MemoryPersistenceError as MemoryPersistenceError
@@ -19,10 +20,13 @@ from obsidian_okf_assistant.memory.models import SyncReport as SyncReport
 from obsidian_okf_assistant.memory.redaction import redact_and_truncate as redact_and_truncate
 from obsidian_okf_assistant.memory.redaction import redact_secrets as redact_secrets
 from obsidian_okf_assistant.memory.store import SQLiteMemoryStore as SQLiteMemoryStore
+from obsidian_okf_assistant.memory.vault_sync import rebuild_projection as rebuild_projection
+from obsidian_okf_assistant.memory.vault_sync import sync_vault as sync_vault
 
 __all__ = [
     "EvidenceRef",
     "LedgerIntegrityError",
+    "MemoryEngine",
     "MemoryError",
     "MemoryPersistenceError",
     "MemoryQuery",
@@ -36,6 +40,8 @@ __all__ = [
     "SemanticRecord",
     "StoredPassage",
     "SyncReport",
+    "rebuild_projection",
     "redact_and_truncate",
     "redact_secrets",
+    "sync_vault",
 ]

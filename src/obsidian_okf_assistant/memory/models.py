@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
@@ -54,6 +55,12 @@ class SemanticRecord(BaseModel):
     evidence: tuple[EvidenceRef, ...] = ()
     source_path: str | None = None
     created_at: str
+    relation: str | None = None
+    head_entity: str | None = None
+    tail_entity: str | None = None
+    is_rejection: bool = False
+    ttl_seconds: int | None = None
+    is_invalidated: bool = False
 
 
 class OperationalEvent(BaseModel):
@@ -108,14 +115,14 @@ class PruningReport(BaseModel):
 
 
 class SyncReport(BaseModel):
-    """Resultado de un sync del vault. Lo llena M2-T3."""
+    """Resultado de un sync del vault."""
 
     model_config = ConfigDict(frozen=True)
 
-    upserted: int = 0
+    added: int = 0
+    updated: int = 0
     deleted: int = 0
     unchanged: int = 0
-    renames_synced: int = 0
 
 
 class MemoryQuery(BaseModel):
@@ -128,6 +135,9 @@ class MemoryQuery(BaseModel):
     scopes: tuple[str, ...] | None = None
     top_k_facts: int = 8
     top_k_passages: int = 8
+    include_vault: bool = True
+    include_session: bool = True
+    as_of: datetime | None = None
 
 
 class MemoryQueryResult(BaseModel):
@@ -138,4 +148,5 @@ class MemoryQueryResult(BaseModel):
     facts: tuple[SemanticRecord, ...] = ()
     passages: tuple[StoredPassage, ...] = ()
     events: tuple[OperationalEvent, ...] = ()
+    active_operational_constraints: tuple[OperationalEvent, ...] = ()
     report: PruningReport

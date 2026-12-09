@@ -62,6 +62,12 @@ CREATE TABLE IF NOT EXISTS semantic_facts (
     evidence_json TEXT NOT NULL,
     source_path TEXT,
     created_at TEXT NOT NULL,
+    relation TEXT,
+    head_entity TEXT,
+    tail_entity TEXT,
+    is_rejection INTEGER NOT NULL DEFAULT 0,
+    ttl_seconds INTEGER,
+    is_invalidated INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (namespace, fact_id)
 );
 CREATE TABLE IF NOT EXISTS ledger_events (
@@ -270,15 +276,22 @@ class SQLiteMemoryStore:
                 """
                 INSERT INTO semantic_facts (
                     fact_id, namespace, scope, category, text, evidence_json,
-                    source_path, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    source_path, created_at, relation, head_entity, tail_entity,
+                    is_rejection, ttl_seconds, is_invalidated
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (namespace, fact_id) DO UPDATE SET
                     scope = excluded.scope,
                     category = excluded.category,
                     text = excluded.text,
                     evidence_json = excluded.evidence_json,
                     source_path = excluded.source_path,
-                    created_at = excluded.created_at
+                    created_at = excluded.created_at,
+                    relation = excluded.relation,
+                    head_entity = excluded.head_entity,
+                    tail_entity = excluded.tail_entity,
+                    is_rejection = excluded.is_rejection,
+                    ttl_seconds = excluded.ttl_seconds,
+                    is_invalidated = excluded.is_invalidated
                 """,
                 (
                     stored.fact_id,
@@ -289,6 +302,12 @@ class SQLiteMemoryStore:
                     payload,
                     stored.source_path,
                     stored.created_at,
+                    stored.relation,
+                    stored.head_entity,
+                    stored.tail_entity,
+                    int(stored.is_rejection),
+                    stored.ttl_seconds,
+                    int(stored.is_invalidated),
                 ),
             )
         )
@@ -299,7 +318,8 @@ class SQLiteMemoryStore:
         rows = self._conn.execute(
             """
             SELECT fact_id, namespace, scope, category, text, evidence_json,
-                   source_path, created_at
+                   source_path, created_at, relation, head_entity, tail_entity,
+                   is_rejection, ttl_seconds, is_invalidated
             FROM semantic_facts WHERE namespace = ? ORDER BY fact_id
             """,
             (namespace,),
@@ -353,6 +373,58 @@ class SQLiteMemoryStore:
 
         self._persist(write)
         return event
+
+    def list_vault_files(self, namespace: Namespace) -> tuple[tuple[str, str, str, str, str], ...]:
+        """Filas `(source_path, concept_id, scope, content_hash, updated_at)`."""
+        _require_namespace(namespace)
+        rows = self._conn.execute(
+            """
+            SELECT source_path, concept_id, scope, content_hash, updated_at
+            FROM vault_files WHERE namespace = ? ORDER BY source_path
+            """,
+            (namespace,),
+        ).fetchall()
+        return tuple(
+            (str(row[0]), str(row[1]), str(row[2]), str(row[3]), str(row[4])) for row in rows
+        )
+
+    def delete_vault_file(self, namespace: Namespace, source_path: str) -> None:
+        _require_namespace(namespace)
+        self._persist(
+            lambda: self._conn.execute(
+                "DELETE FROM vault_files WHERE namespace = ? AND source_path = ?",
+                (namespace, source_path),
+            )
+        )
+
+    def delete_facts_for_source(self, namespace: Namespace, source_path: str) -> int:
+        _require_namespace(namespace)
+        count_row = self._conn.execute(
+            "SELECT COUNT(*) FROM semantic_facts WHERE namespace = ? AND source_path = ?",
+            (namespace, source_path),
+        ).fetchone()
+        count = 0 if count_row is None else int(str(count_row[0]))
+
+        def write() -> None:
+            self._conn.execute(
+                "DELETE FROM semantic_facts WHERE namespace = ? AND source_path = ?",
+                (namespace, source_path),
+            )
+
+        if count:
+            self._persist(write)
+        return count
+
+    def list_events(self, namespace: Namespace) -> tuple[OperationalEvent, ...]:
+        _require_namespace(namespace)
+        rows = self._conn.execute(
+            """
+            SELECT namespace, event_type, text, created_at, ttl_seconds, prev_hash, entry_hash
+            FROM ledger_events WHERE namespace = ? ORDER BY id
+            """,
+            (namespace,),
+        ).fetchall()
+        return tuple(_event_from_row(row) for row in rows)
 
     def list_active_events(self, namespace: Namespace, now: datetime) -> tuple[OperationalEvent, ...]:
         _require_namespace(namespace)
@@ -513,6 +585,12 @@ def _fact_from_row(row: Sequence[object]) -> SemanticRecord:
     raw = json.loads(str(row[5]))
     evidence = tuple(EvidenceRef.model_validate(item) for item in raw)
     source = None if row[6] is None else str(row[6])
+    relation = None if len(row) < 9 or row[8] is None else str(row[8])
+    head = None if len(row) < 10 or row[9] is None else str(row[9])
+    tail = None if len(row) < 11 or row[10] is None else str(row[10])
+    is_rejection = len(row) > 11 and bool(int(str(row[11] or 0)))
+    fact_ttl = None if len(row) < 13 or row[12] is None else int(str(row[12]))
+    invalidated = len(row) > 13 and bool(int(str(row[13] or 0)))
     return SemanticRecord(
         fact_id=str(row[0]),
         namespace=_as_namespace(row[1]),
@@ -522,6 +600,12 @@ def _fact_from_row(row: Sequence[object]) -> SemanticRecord:
         evidence=evidence,
         source_path=source,
         created_at=str(row[7]),
+        relation=relation,
+        head_entity=head,
+        tail_entity=tail,
+        is_rejection=is_rejection,
+        ttl_seconds=fact_ttl,
+        is_invalidated=invalidated,
     )
 
 
