@@ -534,3 +534,81 @@ Criterios de aceptación:
 - La UI crea nodos con `createEl` y `textContent`.
 - No hay `innerHTML` ni `app.vault.modify` ni `app.vault.delete`.
 - Aprobar y rechazar llaman a la API local.
+
+# Módulo 5 — `messaging-bridge`
+
+Spec: `specs/SPEC-messaging-bridge.md`.
+
+Alcance v1: solo GitHub Issues. Telegram no entra en estas tareas.
+
+## M5-T1 — Configuración fail-closed y bandeja SQLite
+
+Depende del núcleo del agente. No implementar junto con esta spec.
+
+Criterios de aceptación:
+
+- `pyproject.toml` declara `httpx>=0.27`. `.env.example` tiene el token, el repo, los autores, los scopes y el intervalo.
+- `GitHubBridgeSettings` rechaza token vacío, autores vacíos y un repo que no sea `owner/repo`.
+- `SQLiteInboxStore` usa `messaging.sqlite3` con WAL. El cursor y los eventos procesados siguen ahí después de cerrar y reabrir.
+
+Archivos:
+
+- `pyproject.toml`
+- `uv.lock`
+- `.env.example`
+- `src/obsidian_okf_assistant/channels/messaging/config.py`
+- `src/obsidian_okf_assistant/channels/messaging/inbox_store.py`
+- `tests/channels/messaging/test_inbox_store.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/channels/messaging/test_inbox_store.py
+```
+
+## M5-T2 — GitHubIssuesBridge
+
+Depende de M5-T1.
+
+Criterios de aceptación:
+
+- El cliente manda Bearer, `Accept: application/vnd.github+json` y `X-GitHub-Api-Version: 2022-11-28`, con timeout.
+- Ignora pull requests, autores fuera de la allowlist y comentarios con el marcador del bot.
+- Un issue permitido corre `run_turn` con `scopes=("work",)` y publica la respuesta y cada tarjeta en un comentario con bloque `diff`.
+- El puente no escribe el vault por su cuenta.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/channels/messaging/formatting.py`
+- `src/obsidian_okf_assistant/channels/messaging/github_issues.py`
+- `tests/channels/messaging/test_github_issues_bridge.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/channels/messaging/test_github_issues_bridge.py
+```
+
+## M5-T3 — Loop, comandos y secreto
+
+Depende de M5-T2.
+
+Criterios de aceptación:
+
+- `/sync`, `/audit`, `/cards`, `/approve`, `/reject` y `/reconcile` no llaman al modelo.
+- `/approve` aplica la mutación. Un segundo `poll_once` no repite el issue ya procesado.
+- `--once` hace una pasada. `SIGINT` y `SIGTERM` cortan el loop.
+- Un 5xx o un error de red reintenta con backoff de 2 a 60 segundos.
+- Si el error contiene el token, el log y los comentarios publicados muestran `[REDACTED]`.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/channels/messaging/__main__.py`
+- `src/obsidian_okf_assistant/channels/messaging/__init__.py`
+- `tests/channels/messaging/test_runner.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/channels/messaging/test_runner.py
+```

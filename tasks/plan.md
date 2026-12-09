@@ -143,3 +143,33 @@ Cada tarea es un PR. No se abre la siguiente con la anterior en rojo. M6-T3 y M6
 - `messaging-bridge`.
 - Git dentro del vault del usuario.
 - Escritura directa del vault desde el plugin.
+
+# Plan — Módulo 5 `messaging-bridge`
+
+Spec: [`specs/SPEC-messaging-bridge.md`](../specs/SPEC-messaging-bridge.md).
+
+Esta versión es solo GitHub Issues. Telegram queda afuera.
+
+```text
+M5-T1 Configuración fail-closed y SQLiteInboxStore
+  → M5-T2 GitHubIssuesBridge y comentarios
+    → M5-T3 Loop de polling, comandos y deduplicación
+```
+
+Cada tarea es un PR. No se abre la siguiente con la anterior en rojo.
+
+## Decisiones que las tareas tienen que respetar
+
+- Polling HTTPS saliente con `httpx`. Sin webhooks, sin puerto público y sin `PyGithub`.
+- El proceso no arranca si faltan el token, el repo `owner/repo` o la lista de autores.
+- Solo autores de la allowlist. Los comentarios con `<!-- obsidian-okf-assistant -->` se ignoran.
+- Scopes por defecto `("work",)`, `provenance="github_bridge"` y `actor=github:{login}`.
+- Una tarjeta `PREPARED` es un comentario aparte, con bloque `diff` y los comandos `/approve` y `/reject`.
+- `messaging.sqlite3` recuerda el cursor y los eventos ya procesados.
+- El token no aparece en logs ni en comentarios. El repo no es destino de secretos ni de datos confidenciales.
+
+## Fuera de este módulo
+
+- Telegram.
+- Escritura directa del vault.
+- Git dentro del vault del usuario.
