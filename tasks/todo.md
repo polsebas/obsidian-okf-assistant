@@ -365,3 +365,79 @@ Verificación:
 ```bash
 uv run pytest tests/agent/test_runtime.py
 ```
+
+# Módulo 4 — `cli-channel`
+
+Spec: `specs/SPEC-cli-channel.md`.
+
+## M4-T1 — rich, entrypoint, .env y CLISettings
+
+Depende de M3-T4. No implementar junto con esta spec.
+
+Criterios de aceptación:
+
+- `pyproject.toml` depende de `rich` y declara `assistant = obsidian_okf_assistant.channels.cli:main`.
+- El lector de `.env` ignora vacíos y comentarios, acepta comillas simples o dobles y no pisa una clave que ya está en el entorno.
+- `CLISettings` es un modelo congelado. Carga el vault, el directorio de datos, Ollama, el TTL (`86400`) y el tope autónomo (`3`).
+- `OKF_VAULT_ROOT` tiene que existir y ser un directorio. `ASSISTANT_DATA_DIR` se crea si falta.
+- `load_optional_assistant_config` lee `.assistant/cli.env` si está y devuelve vacío si no. No existe `assistant init`.
+
+Archivos:
+
+- `pyproject.toml`
+- `uv.lock`
+- `src/obsidian_okf_assistant/channels/cli/config.py`
+- `tests/channels/cli/test_config.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/channels/cli/test_config.py
+```
+
+## M4-T2 — Paneles
+
+Depende de M4-T1.
+
+Criterios de aceptación:
+
+- `render.py` recibe un `Console` y no abre el runtime.
+- Una `ApprovalCard` se dibuja con `Syntax(card.unified_diff, "diff")`, el `command_id` y los comandos de aprobar y rechazar.
+- Hay paneles para la lista de pendientes y de reconciliación, el `SyncReport`, las notas sueltas, el catálogo de skills y el error.
+- Sin `debug`, el error no incluye la traza. El texto pasa por la redacción de secretos.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/channels/cli/render.py`
+- `tests/channels/cli/test_render.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/channels/cli/test_render.py
+```
+
+## M4-T3 — Subcomandos, chat y REPL
+
+Depende de M4-T2.
+
+Criterios de aceptación:
+
+- Existen `sync`, `audit`, `skills`, `cards` (`list`, `show`, `approve`, `reject`, `reconcile`) y `chat`.
+- `chat` sincroniza al entrar salvo `--no-sync`, acepta `--message` y un REPL con `/help`, `/sync`, `/audit`, `/cards`, `/approve`, `/reject`, `/reconcile` y `/exit`.
+- Una tarjeta generada en el turno se ve en un panel separado.
+- Salida `0` en éxito, `1` en error de dominio o configuración, `2` en argumentos inválidos.
+- Los tests usan `Console(record=True, no_color=True)` y un modelo scripted. No hay Ollama en vivo.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/channels/cli/app.py`
+- `src/obsidian_okf_assistant/channels/cli/__init__.py`
+- `tests/channels/cli/test_cli_commands.py`
+- `tests/channels/cli/test_cli_chat.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/channels/cli/test_cli_commands.py tests/channels/cli/test_cli_chat.py
+```

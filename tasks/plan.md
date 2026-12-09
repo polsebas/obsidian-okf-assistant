@@ -87,3 +87,30 @@ Cada tarea es un PR. No se abre la siguiente con la anterior en rojo.
 
 - Canales, plugin de Obsidian y embeddings.
 - Git dentro del vault del usuario.
+
+# Plan — Módulo 4 `cli-channel`
+
+Spec: [`specs/SPEC-cli-channel.md`](../specs/SPEC-cli-channel.md).
+
+```text
+M4-T1 rich, entrypoint, .env y CLISettings
+  → M4-T2 Paneles de rich
+    → M4-T3 Subcomandos, chat y REPL
+```
+
+Cada tarea es un PR. No se abre la siguiente con la anterior en rojo.
+
+## Decisiones que las tareas tienen que respetar
+
+- `argparse` y un lector de `.env` en la biblioteca estándar. `rich` se declara en `pyproject.toml`. No entra otro framework ni `python-dotenv`.
+- El entrypoint es `assistant = obsidian_okf_assistant.channels.cli:main`.
+- Aprobar, rechazar y reconciliar llaman a `AssistantRuntime`. El canal no escribe el vault.
+- `assistant chat` sincroniza al entrar. `--no-sync` lo saltea.
+- Una `ApprovalCard` nueva se renderiza aparte, con el `unified_diff` exacto, el `command_id` y el comando para aprobar o rechazar.
+- `load_optional_assistant_config` lee `.assistant/cli.env` si existe. `assistant init` queda fuera de este módulo.
+
+## Fuera de este módulo
+
+- `assistant init`, `messaging-bridge` y `obsidian-plugin`.
+- Git dentro del vault del usuario.
+- Dependencias nuevas además de declarar `rich`.
