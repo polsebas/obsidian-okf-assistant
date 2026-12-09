@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,7 +27,13 @@ from obsidian_okf_assistant.agent.models import (
 from obsidian_okf_assistant.agent.policy import PolicyEngine, ToolGateway
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
-from obsidian_okf_assistant.agent.tools import build_agent_tools
+from obsidian_okf_assistant.agent.tools import (
+    build_agent_tools,
+    finish_tool_observations,
+    finish_turn_task,
+    start_tool_observations,
+    start_turn_task,
+)
 from obsidian_okf_assistant.memory.engine import MemoryEngine
 from obsidian_okf_assistant.memory.models import MemoryQuery, SyncReport
 from obsidian_okf_assistant.vault.repository import VaultRepository
@@ -40,10 +47,17 @@ _TOOL_RULES = (
     "Herramientas: read_note, search_memory, expand_evidence, audit_unlinked, "
     "load_skill, load_skill_resource, record_semantic_fact, create_inbox_note, "
     "propose_write, propose_delete. "
-    "create_inbox_note solo crea una nota nueva bajo Inbox/. "
-    "propose_write y propose_delete solo preparan una tarjeta. "
+    "Para crear una nota nueva rápida en Inbox/: "
+    'create_inbox_note(source_path="Inbox/<slug>.md", content="...") '
+    "con frontmatter mínimo (type: note). "
+    "Para editar una nota existente o crear fuera de Inbox/: "
+    "primero read_note para leer el contenido actual y después "
+    "propose_write(source_path=..., content=..., summary=...) "
+    "para generar la tarjeta de aprobación. "
+    "propose_delete solo prepara un borrado. "
     "No tenés approve_card, reject_card, write_note_atomic ni delete.\n"
 )
+_LOG = logging.getLogger("obsidian_okf_assistant.agent")
 _SELF_WAIT = (
     "aprobación",
     "aprobacion",
@@ -129,8 +143,21 @@ class AssistantRuntime:
         user_message = f"{dynamic}\n\n[TURNO]\n{request.text}"
         if self.agent.model is None:
             raise AgentError("el runtime no tiene modelo")
-        output = self.agent.run(user_message, session_id=self.session_id)
-        reply = _reply(output)
+        before = {card.command_id for card in self.list_pending_cards()}
+        task_token = start_turn_task(request.task_id)
+        token = start_tool_observations()
+        try:
+            output = self.agent.run(user_message, session_id=self.session_id)
+            reply = _reply(output)
+            fresh = tuple(card for card in self.list_pending_cards() if card.command_id not in before)
+            notes = finish_tool_observations(token)
+        except Exception:
+            finish_tool_observations(token)
+            raise
+        finally:
+            finish_turn_task(task_token)
+        if reply.strip() == "":
+            reply = self._spoken_reply(request.task_id, fresh, notes)
         self._remember(moment, user_message, reply)
         return TurnResult(
             task_id=request.task_id,
@@ -216,6 +243,31 @@ class AssistantRuntime:
     def sync_vault(self) -> SyncReport:
         return self.memory.sync_vault()
 
+    def _spoken_reply(
+        self,
+        task_id: str,
+        cards: tuple[ApprovalCard, ...],
+        notes: tuple[dict[str, str], ...],
+    ) -> str:
+        if cards:
+            lines = []
+            for card in cards:
+                source = self.store.get_mutation(card.command_id).source_path
+                lines.append(
+                    "Se generó una tarjeta de aprobación pendiente para "
+                    f"{source} (command_id: {card.command_id})."
+                )
+            return " ".join(lines)
+        if notes:
+            last = notes[-1]
+            text = f"La herramienta {last['tool']} fue rechazada: {last['message']}"
+            hint = last.get("hint", "")
+            if hint:
+                return f"{text} {hint}"
+            return text
+        _LOG.warning("respuesta vacía task_id=%s", task_id)
+        return "El modelo no devolvió texto ni ejecutó herramientas. No hay datos nuevos del vault."
+
     def _remember(self, moment: datetime, user_message: str, reply: str) -> None:
         if not self.store.session_messages(self.session_id):
             self.store.append_session_message(
@@ -234,7 +286,12 @@ def _static_prefix(skills: SkillsLoader) -> str:
 
 def _default_model(config: RuntimeConfig) -> object:
     return ModelFactory().build(
-        ModelSpec(provider=config.provider, model_id=config.primary_model, host=config.ollama_host)
+        ModelSpec(
+            provider=config.provider,
+            model_id=config.primary_model,
+            host=config.ollama_host,
+            think=config.ollama_think,
+        )
     )
 
 

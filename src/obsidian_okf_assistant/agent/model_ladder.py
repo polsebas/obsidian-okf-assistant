@@ -32,6 +32,7 @@ class ModelSpec(BaseModel):
     provider: str
     model_id: str
     host: str
+    think: bool = False
 
 
 class ModelFactory:
@@ -109,12 +110,25 @@ class ModelLadder:
 
 
 class _OllamaCtor(Protocol):
-    def __call__(self, *, id: str, host: str, options: dict[str, float]) -> object: ...
+    def __call__(
+        self,
+        *,
+        id: str,
+        host: str,
+        options: dict[str, float],
+        request_params: dict[str, bool],
+    ) -> object: ...
 
 
 def _build_ollama(spec: ModelSpec) -> object:
+    """Agno 3.3 no tiene ``think=``. El cliente de Ollama sí, vía ``request_params``."""
     ctor = cast(_OllamaCtor, _ollama_class())
-    return ctor(id=spec.model_id, host=spec.host, options={"temperature": 0.0})
+    return ctor(
+        id=spec.model_id,
+        host=spec.host,
+        options={"temperature": 0.0},
+        request_params={"think": spec.think},
+    )
 
 
 def _ollama_class() -> type[object]:

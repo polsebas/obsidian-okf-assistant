@@ -9,3 +9,5 @@ dist/
 *.egg-info/
 plugins/obsidian/node_modules/
 plugins/obsidian/main.js
+dev-vault/
+dev-assistant/

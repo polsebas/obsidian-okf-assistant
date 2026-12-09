@@ -144,8 +144,9 @@ def test_low_tools_run_and_unknown_tool_is_denied(tmp_path: Path) -> None:
             raise VaultConflictError(request.source_path)
 
         stack.vault.write_note_atomic = conflict  # type: ignore[method-assign]
-        with pytest.raises(VaultConflictError):
-            tools["create_inbox_note"]("Inbox/carrera.md", "no\n")
+        observed = json.loads(tools["create_inbox_note"]("Inbox/carrera.md", "no\n"))
+        assert observed["ok"] is False
+        assert observed["error_code"] == "VAULT_CONFLICT"
         assert any(event.event_type is OperationalEventType.TOOL_REJECTED for event in stack.events())
     finally:
         stack.close()

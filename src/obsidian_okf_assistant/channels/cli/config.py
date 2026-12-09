@@ -30,6 +30,7 @@ class CLISettings(BaseModel):
     heavy_model: str = "qwen3.5:14b"
     approval_ttl_seconds: int = 86400
     max_autonomous_turns: int = 3
+    ollama_think: bool = False
 
     @classmethod
     def load(cls, *, cwd: Path, base: Mapping[str, str] | None = None) -> CLISettings:
@@ -56,6 +57,7 @@ class CLISettings(BaseModel):
                     3,
                     "MAX_AUTONOMOUS_TURNS",
                 ),
+                ollama_think=_as_bool(merged.get("OLLAMA_THINK"), default=False),
             )
         except ValidationError as exc:
             raise CLIConfigError("CLISettings inválido") from exc
@@ -122,6 +124,17 @@ def _resolve(value: str, cwd: Path) -> Path:
     if path.is_absolute():
         return path
     return cwd / path
+
+
+def _as_bool(value: str | None, *, default: bool) -> bool:
+    if value is None or value.strip() == "":
+        return default
+    folded = value.strip().casefold()
+    if folded in {"1", "true", "yes", "si", "sí"}:
+        return True
+    if folded in {"0", "false", "no"}:
+        return False
+    raise CLIConfigError("OLLAMA_THINK inválido")
 
 
 def _as_int(value: str | None, default: int, name: str) -> int:

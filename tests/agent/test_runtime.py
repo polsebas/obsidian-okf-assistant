@@ -195,7 +195,7 @@ def test_human_channel_defaults_and_empty_reply(tmp_path: Path) -> None:
         assert bare.agent.model is not None
         runtime.store.create_task("canal", "canal", NOW)
         result = runtime.run_turn(TurnRequest(task_id="canal", origin=TurnOrigin.USER, text="sin texto"))
-        assert result.reply == ""
+        assert "No hay datos nuevos del vault" in result.reply
         runtime.sync_vault()
         note = tmp_path / "vault" / "projects" / "queda.md"
         note.parent.mkdir(parents=True)

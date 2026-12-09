@@ -215,3 +215,4 @@ class RuntimeConfig(BaseModel):
     router_model: str = "qwen3.5:3b"
     primary_model: str = "qwen3.5:9b"
     heavy_model: str = "qwen3.5:14b"
+    ollama_think: bool = False

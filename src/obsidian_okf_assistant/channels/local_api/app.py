@@ -20,6 +20,7 @@ from obsidian_okf_assistant.agent.errors import (
 from obsidian_okf_assistant.agent.models import (
     ApprovalCard,
     MutationRecord,
+    MutationStatus,
     TurnOrigin,
     TurnRequest,
 )
@@ -144,6 +145,8 @@ def _cards(request: Request) -> CardsListDTO:
 def _approve(command_id: str, body: ApproveCardRequestDTO, request: Request) -> MutationDTO:
     with _guard(request) as runtime:
         record = runtime.approve_card(command_id, body.actor)
+    if record.status is MutationStatus.REJECTED_NO_EFFECT:
+        raise VaultConflictError("el archivo cambió; no se escribió")
     return _mutation_dto(record)
 
 

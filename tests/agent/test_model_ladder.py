@@ -40,6 +40,11 @@ def test_ollama_factory_is_offline_and_extensible() -> None:
     assert getattr(model, "id", None) == "qwen3.5:3b"
     assert getattr(model, "host", None) == "http://127.0.0.1:11434"
     assert getattr(model, "options", None) == {"temperature": 0.0}
+    assert getattr(model, "request_params", None) == {"think": False}
+    thinking = ModelFactory().build(
+        ModelSpec(provider="ollama", model_id="qwen3.5:9b", host="http://127.0.0.1:11434", think=True)
+    )
+    assert getattr(thinking, "request_params", None) == {"think": True}
     factory = ModelFactory()
     factory.register("fake", lambda item: {"id": item.model_id})
     assert factory.build(ModelSpec(provider="fake", model_id="x", host="h")) == {"id": "x"}

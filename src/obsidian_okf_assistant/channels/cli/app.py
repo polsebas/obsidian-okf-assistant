@@ -154,6 +154,7 @@ def build_runtime(settings: CLISettings, args: argparse.Namespace) -> AssistantR
             router_model=settings.router_model,
             primary_model=settings.primary_model,
             heavy_model=settings.heavy_model,
+            ollama_think=settings.ollama_think,
         ),
         session_id=str(getattr(args, "session_id", "cli-default")),
     )
