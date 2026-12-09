@@ -135,7 +135,10 @@ def test_agent_captures_inbox_and_human_approves_the_edit(tmp_path: Path) -> Non
                 "tool_calls": [
                     _call(
                         "create_inbox_note",
-                        {"source_path": "Inbox/idea.md", "content": "idea token-inbox-77\n"},
+                        {
+                            "source_path": "Inbox/idea.md",
+                            "content": "---\ntype: note\n---\n\nidea token-inbox-77\n",
+                        },
                     ),
                     _call(
                         "propose_write",
@@ -166,7 +169,7 @@ def test_agent_captures_inbox_and_human_approves_the_edit(tmp_path: Path) -> Non
         )
         assert result.reply == "propuesta lista"
         assert (tmp_path / "vault" / "Inbox" / "idea.md").read_text(encoding="utf-8") == (
-            "idea token-inbox-77\n"
+            "---\ntype: note\n---\n\nidea token-inbox-77\n"
         )
         assert target.read_text(encoding="utf-8") == "texto viejo\n"
         events = runtime.memory.store.list_events("session")

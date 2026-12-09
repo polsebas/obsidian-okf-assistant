@@ -22,6 +22,7 @@ from obsidian_okf_assistant.agent.policy import (
     PolicyEngine,
     ProposeDeletePayload,
     ProposeWritePayload,
+    ensure_agent_frontmatter,
 )
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
 from obsidian_okf_assistant.memory.engine import MemoryEngine
@@ -62,6 +63,7 @@ class ApprovalService:
         now: datetime | None = None,
     ) -> ApprovalCard:
         moment = now or self._clock()
+        ensure_agent_frontmatter(self.vault, request.source_path, request.content)
         self.policy.evaluate(
             "propose_write",
             ProposeWritePayload(

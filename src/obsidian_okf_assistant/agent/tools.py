@@ -192,7 +192,7 @@ def _code(exc: BaseException) -> str:
     if isinstance(exc, VaultPathError):
         return "VAULT_PATH"
     if isinstance(exc, VaultValidationError):
-        return "VAULT_VALIDATION"
+        return "VALIDATION_ERROR"
     if isinstance(exc, VaultConflictError):
         return "VAULT_CONFLICT"
     if isinstance(exc, ApprovalError):
@@ -202,9 +202,22 @@ def _code(exc: BaseException) -> str:
     return "TOOL_ERROR"
 
 
+_NEW_FRONTMATTER_HINT = (
+    "Las notas nuevas deben comenzar con frontmatter YAML válido, por ejemplo:\n---\ntype: note\n---"
+)
+_KEEP_FRONTMATTER_HINT = (
+    "La nota original tiene frontmatter YAML (--- ... ---). "
+    "Debes preservarlo completo al proponer la edición."
+)
+
+
 def _hint(name: str, exc: BaseException) -> str:
     if name == "create_inbox_note" and isinstance(exc, PolicyDeniedError) and "Inbox/" in str(exc):
         return _INBOX_HINT
+    if isinstance(exc, VaultValidationError) and "nota nueva" in str(exc):
+        return _NEW_FRONTMATTER_HINT
+    if isinstance(exc, VaultValidationError) and "frontmatter original" in str(exc):
+        return _KEEP_FRONTMATTER_HINT
     return ""
 
 

@@ -21,9 +21,9 @@ from obsidian_okf_assistant.memory.models import (
     SemanticCategory,
     SemanticRecord,
 )
-from obsidian_okf_assistant.vault.errors import VaultConflictError
+from obsidian_okf_assistant.vault.errors import VaultConflictError, VaultValidationError
 from obsidian_okf_assistant.vault.models import WriteRequest
-from obsidian_okf_assistant.vault.parse import resolve_inside_vault
+from obsidian_okf_assistant.vault.parse import parse_note, parse_text, resolve_inside_vault
 from obsidian_okf_assistant.vault.repository import VaultRepository
 
 _LOW = frozenset(
@@ -227,7 +227,7 @@ class ToolGateway:
         except VaultConflictError as exc:
             self._event(OperationalEventType.TOOL_REJECTED, f"{name} {exc}")
             raise
-        except PolicyDeniedError:
+        except (PolicyDeniedError, VaultValidationError):
             raise
         except Exception as exc:
             self._event(OperationalEventType.TOOL_FAILED, f"{name} {exc}")
@@ -244,7 +244,10 @@ class ToolGateway:
             return f"PREPARED {card.command_id}"
         if isinstance(payload, ReadNotePayload):
             note = self.vault.parse_note(Path(payload.source_path))
-            return f"{note.source_path}\n{note.body}"
+            raw = resolve_inside_vault(self.vault.vault_root, payload.source_path).read_text(
+                encoding="utf-8"
+            )
+            return f"source_path: {note.source_path}\nconcept_id: {note.concept_id}\n{raw}"
         if isinstance(payload, SearchMemoryPayload):
             found = self.memory.query(MemoryQuery(text=payload.text, scopes=payload.scopes))
             lines = [item.text for item in found.facts]
@@ -271,6 +274,7 @@ class ToolGateway:
             )
             return stored.fact_id
         if isinstance(payload, CreateInboxNotePayload):
+            ensure_agent_frontmatter(self.vault, payload.source_path, payload.content)
             request = WriteRequest(
                 source_path=payload.source_path,
                 content=payload.content,
@@ -288,6 +292,30 @@ class ToolGateway:
             text=text,
             created_at=self._clock(),
         )
+
+
+def ensure_agent_frontmatter(vault: VaultRepository, source_path: str, content: str) -> None:
+    """El agente no crea notas mudas ni borra el frontmatter de una nota que ya lo tiene."""
+    destination = resolve_inside_vault(vault.vault_root, source_path)
+    if not destination.is_file():
+        if not _typed_frontmatter(source_path, content):
+            raise VaultValidationError("falta frontmatter en nota nueva")
+        return
+    current = parse_note(vault.vault_root, Path(source_path))
+    if not current.frontmatter_present:
+        return
+    if not _typed_frontmatter(source_path, content):
+        raise VaultValidationError("la edición quita el frontmatter original")
+
+
+def _typed_frontmatter(source_path: str, content: str) -> bool:
+    try:
+        note = parse_text(source_path, content)
+    except VaultValidationError:
+        return False
+    if not note.frontmatter_present or note.invalid_fields:
+        return False
+    return bool(note.type or note.tipo)
 
 
 def _under_inbox(source_path: str) -> bool:

@@ -137,14 +137,14 @@ def test_low_tools_run_and_unknown_tool_is_denied(tmp_path: Path) -> None:
 
         stack.vault.write_note_atomic = explode  # type: ignore[method-assign]
         with pytest.raises(RuntimeError):
-            tools["create_inbox_note"]("Inbox/boom.md", "no\n")
+            tools["create_inbox_note"]("Inbox/boom.md", "---\ntype: note\n---\n\nno\n")
         assert any(event.event_type is OperationalEventType.TOOL_FAILED for event in stack.events())
 
         def conflict(request: WriteRequest) -> WriteResult:
             raise VaultConflictError(request.source_path)
 
         stack.vault.write_note_atomic = conflict  # type: ignore[method-assign]
-        observed = json.loads(tools["create_inbox_note"]("Inbox/carrera.md", "no\n"))
+        observed = json.loads(tools["create_inbox_note"]("Inbox/carrera.md", "---\ntype: note\n---\n\nno\n"))
         assert observed["ok"] is False
         assert observed["error_code"] == "VAULT_CONFLICT"
         assert any(event.event_type is OperationalEventType.TOOL_REJECTED for event in stack.events())
@@ -169,10 +169,15 @@ def test_inbox_is_free_only_for_a_new_note_and_ledger_gates_the_write(tmp_path: 
         assert stack.events() == ()
         created = stack.gateway.invoke(
             "create_inbox_note",
-            {"source_path": "Inbox/nueva.md", "content": "idea suelta\n"},
+            {
+                "source_path": "Inbox/nueva.md",
+                "content": "---\ntype: note\n---\n\nidea suelta\n",
+            },
         )
         assert created == "created Inbox/nueva.md"
-        assert (stack.root / "Inbox" / "nueva.md").read_text(encoding="utf-8") == "idea suelta\n"
+        assert (stack.root / "Inbox" / "nueva.md").read_text(encoding="utf-8") == (
+            "---\ntype: note\n---\n\nidea suelta\n"
+        )
         kinds = [event.event_type for event in stack.events()]
         assert kinds[:2] == [OperationalEventType.TOOL_INVOKED, OperationalEventType.TOOL_SUCCEEDED]
         with pytest.raises(PolicyDeniedError):
@@ -180,7 +185,9 @@ def test_inbox_is_free_only_for_a_new_note_and_ledger_gates_the_write(tmp_path: 
                 "create_inbox_note",
                 {"source_path": "Inbox/nueva.md", "content": "otra\n"},
             )
-        assert (stack.root / "Inbox" / "nueva.md").read_text(encoding="utf-8") == "idea suelta\n"
+        assert (stack.root / "Inbox" / "nueva.md").read_text(encoding="utf-8") == (
+            "---\ntype: note\n---\n\nidea suelta\n"
+        )
     finally:
         stack.close()
 
