@@ -246,3 +246,110 @@ Verificación:
 ```bash
 uv run pytest tests/memory/test_retriever.py tests/memory/test_engine.py
 ```
+
+# Módulo 3 — `agent-core`
+
+Spec: `specs/SPEC-agent-core.md`.
+
+## M3-T1 — ollama, modelos, errores y SQLiteRuntimeStore
+
+Sin compuerta ni agente. El store valida transiciones.
+
+Criterios de aceptación:
+
+- `pyproject.toml` depende de `ollama>=0.4` y `uv.lock` queda actualizado. `.env.example` tiene `APPROVAL_TTL_SECONDS=86400`.
+- `PolicyDeniedError`, `ApprovalError`, `InvalidStateTransitionError`, `BudgetExceededError`, `UncertainMutationError`, `SelfWaitError` y `SkillLoadError` heredan de `AgentError` en paralelo.
+- `TaskStatus`, `MutationStatus`, `RiskClass`, `TurnOrigin`, las tablas `TASK_TRANSITIONS` y `MUTATION_TRANSITIONS`, `ApprovalCard`, `TaskRecord`, `MutationRecord`, `TurnRequest`, `TurnResult` y `RuntimeConfig` son modelos congelados. `RuntimeConfig.approval_ttl_seconds` vale 86400 y `max_autonomous_turns` vale 3.
+- `CREATED → DISPATCHED` lanza `InvalidStateTransitionError` y la fila sigue en `CREATED`.
+- `SQLiteRuntimeStore` usa `runtime.sqlite3` con WAL y foreign keys. Expone tarjetas pendientes, mutaciones bloqueantes por `source_path` y el conteo atómico de turnos autónomos consecutivos.
+- Una tarjeta se consume una sola vez. Vencida o ya consumida, `ApprovalError`.
+
+Archivos:
+
+- `pyproject.toml`
+- `uv.lock`
+- `.env.example`
+- `src/obsidian_okf_assistant/agent/errors.py`
+- `src/obsidian_okf_assistant/agent/models.py`
+- `src/obsidian_okf_assistant/agent/state_store.py`
+- `tests/agent/test_models.py`
+- `tests/agent/test_state_store.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_models.py tests/agent/test_state_store.py
+```
+
+## M3-T2 — SkillsLoader y ModelLadder
+
+Depende de M3-T1. Cien por ciento offline.
+
+Criterios de aceptación:
+
+- `SkillsLoader` exige `kebab-case`, `name` igual al directorio y `metadata.version`.
+- `render_level1_catalog()` lista solo `name` y `description`, en orden alfabético, sin timestamps.
+- `load_level2` devuelve el cuerpo. `load_level3_resource` rechaza `..`, un symlink que sale de la carpeta y un archivo no referenciado en `SKILL.md`.
+- `ModelLadder` construye `Ollama` con `temperature=0.0` para el proveedor `ollama` y permite registrar otro proveedor.
+- Timeout, conexión rechazada o HTTP 5xx abren el circuit breaker de ese peldaño y prueban el siguiente.
+- `BudgetExceededError` y `MemoryPersistenceError` se propagan sin abrir el breaker ni cambiar de modelo.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/skills_loader.py`
+- `src/obsidian_okf_assistant/agent/model_ladder.py`
+- `tests/agent/test_skills_loader.py`
+- `tests/agent/test_model_ladder.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_skills_loader.py tests/agent/test_model_ladder.py
+```
+
+## M3-T3 — ToolGateway, PolicyEngine y ApprovalService
+
+Depende de M3-T2. No implementar junto con M3-T1/M3-T2.
+
+Criterios de aceptación:
+
+- El PEP/PDP niega una mutación si el `source_path` tiene otra en `DISPATCHED`, `UNCERTAIN` o `MANUAL_REVIEW`.
+- `PREPARED` crea la `ApprovalCard`. `DISPATCHED` exige hash de payload, `expected_sha256` y consumo único vigente.
+- `UNCERTAIN` no reintenta: reconcilia leyendo el archivo y cierra en `SUCCEEDED`, `REJECTED_NO_EFFECT`, `COMPENSATING` o `MANUAL_REVIEW`.
+- El vault se toca solo vía `VaultRepository`. El resultado se anota con `MemoryEngine.record_tool_event`.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/gateway.py`
+- `src/obsidian_okf_assistant/agent/policy.py`
+- `src/obsidian_okf_assistant/agent/approval.py`
+- `tests/agent/test_policy.py`
+- `tests/agent/test_approval.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_policy.py tests/agent/test_approval.py
+```
+
+## M3-T4 — Agente universal y proactividad
+
+Depende de M3-T3.
+
+Criterios de aceptación:
+
+- Una sesión Agno persiste en `runtime.sqlite3` y no abre `memory.sqlite3` como sesión.
+- El prefijo de skills es el catálogo de nivel 1.
+- La racha autónoma no supera `max_autonomous_turns`. Al tope, `SelfWaitError` y la tarea queda `WAITING`.
+- Un fallo de presupuesto o de Ledger corta el turno sin degradar el modelo.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/runtime.py`
+- `tests/agent/test_runtime.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_runtime.py
+```

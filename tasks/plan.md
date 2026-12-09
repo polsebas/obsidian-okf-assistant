@@ -58,3 +58,32 @@ Cada tarea es un PR. No se abre la siguiente con la anterior en rojo.
 - Tool Gateway, canales y el plugin de Obsidian.
 - Embeddings, `chromadb`, `onnxruntime`, `sentence-transformers`.
 - Git dentro del vault del usuario.
+
+# Plan — Módulo 3 `agent-core`
+
+Spec: [`specs/SPEC-agent-core.md`](../specs/SPEC-agent-core.md).
+
+```text
+M3-T1 ollama, modelos, errores y SQLiteRuntimeStore
+  → M3-T2 SkillsLoader y ModelLadder
+    → M3-T3 ToolGateway, PolicyEngine y ApprovalService
+      → M3-T4 Agente universal, turnos y proactividad
+```
+
+Cada tarea es un PR. No se abre la siguiente con la anterior en rojo.
+
+## Decisiones que las tareas tienen que respetar
+
+- Un agente Agno. La sesión vive en `.assistant/runtime.sqlite3`, separada de `.assistant/memory.sqlite3`.
+- La escalera es `router → primary → heavy`. El proveedor base es `ollama`, con factory extensible y `temperature=0.0`.
+- La frontera es `ToolGateway → PolicyEngine → ApprovalService / VaultRepository → MemoryEngine`.
+- `TaskStatus` y `MutationStatus` no se mezclan. `CREATED → DISPATCHED` es ilegal.
+- La tarjeta se consume una vez y vence a las 24 horas (`APPROVAL_TTL_SECONDS=86400`).
+- Ante `UNCERTAIN` no hay reintento ciego: el PDP bloquea el path y se reconcilia leyendo el archivo.
+- El catálogo de skills de nivel 1 va ordenado alfabéticamente y no lleva timestamps.
+- Presupuesto o Ledger en fallo paran el turno. No se cambia de modelo.
+
+## Fuera de este módulo
+
+- Canales, plugin de Obsidian y embeddings.
+- Git dentro del vault del usuario.
