@@ -311,45 +311,53 @@ Verificación:
 uv run pytest tests/agent/test_skills_loader.py tests/agent/test_model_ladder.py
 ```
 
-## M3-T3 — ToolGateway, PolicyEngine y ApprovalService
+## M3-T3 — PolicyEngine, ToolGateway y ApprovalService
 
-Depende de M3-T2. No implementar junto con M3-T1/M3-T2.
+Estado: completada.
+
+Depende de M3-T2.
 
 Criterios de aceptación:
 
-- El PEP/PDP niega una mutación si el `source_path` tiene otra en `DISPATCHED`, `UNCERTAIN` o `MANUAL_REVIEW`.
-- `PREPARED` crea la `ApprovalCard`. `DISPATCHED` exige hash de payload, `expected_sha256` y consumo único vigente.
-- `UNCERTAIN` no reintenta: reconcilia leyendo el archivo y cierra en `SUCCEEDED`, `REJECTED_NO_EFFECT`, `COMPENSATING` o `MANUAL_REVIEW`.
-- El vault se toca solo vía `VaultRepository`. El resultado se anota con `MemoryEngine.record_tool_event`.
+- `LOW` corre libre. `create_inbox_note` es `MEDIUM` solo si la ruta cae bajo `Inbox/` y la nota no existe (`expected_sha256` nulo). Si no, el PDP niega.
+- `propose_write` y `propose_delete` son `HIGH`: preparan una tarjeta y no mutan el disco.
+- El PDP niega otra mutación o propuesta si el `source_path` está en `DISPATCHED`, `UNCERTAIN` o `MANUAL_REVIEW`.
+- Si el store o el Ledger fallan, el error se propaga y no se sigue.
+- `approve_card` revalida `PREPARED`, el hash y el TTL. Vencida: `REJECTED_NO_EFFECT` y tarea `EXPIRED`. Consumo único. `TOOL_INVOKED` queda en el Ledger antes del disco.
+- `VaultConflictError` cierra en `REJECTED_NO_EFFECT` sin escribir. Una excepción después de `DISPATCHED` deja `UNCERTAIN`, tarea `RECONCILING` y `UncertainMutationError`.
+- `reconcile_uncertain` no reescribe: `SUCCEEDED`, `REJECTED_NO_EFFECT` o `MANUAL_REVIEW` según la lectura del disco, y `MANUAL_REVIEW` si el SLA venció.
 
 Archivos:
 
-- `src/obsidian_okf_assistant/agent/gateway.py`
 - `src/obsidian_okf_assistant/agent/policy.py`
-- `src/obsidian_okf_assistant/agent/approval.py`
-- `tests/agent/test_policy.py`
-- `tests/agent/test_approval.py`
+- `src/obsidian_okf_assistant/agent/approvals.py`
+- `tests/agent/test_policy_and_approvals.py`
 
 Verificación:
 
 ```bash
-uv run pytest tests/agent/test_policy.py tests/agent/test_approval.py
+uv run pytest tests/agent/test_policy_and_approvals.py
 ```
 
 ## M3-T4 — Agente universal y proactividad
+
+Estado: completada.
 
 Depende de M3-T3.
 
 Criterios de aceptación:
 
-- Una sesión Agno persiste en `runtime.sqlite3` y no abre `memory.sqlite3` como sesión.
-- El prefijo de skills es el catálogo de nivel 1.
-- La racha autónoma no supera `max_autonomous_turns`. Al tope, `SelfWaitError` y la tarea queda `WAITING`.
-- Un fallo de presupuesto o de Ledger corta el turno sin degradar el modelo.
+- Un `AssistantRuntime` arma un agente Agno. La sesión queda en `runtime.sqlite3` y no usa `memory.sqlite3` como sesión.
+- El prefijo estático (constitución, catálogo nivel 1 y reglas de tools) es idéntico entre turnos y no lleva timestamps. El bloque dinámico trae la memoria, `active_operational_constraints` y `[MEMORY_PRUNING: ...]` cuando hay omisiones.
+- El catálogo no expone `approve_card`, `reject_card`, `write_note_atomic` ni `delete`.
+- Al superar `max_autonomous_turns`, `BudgetExceededError`. Si el turno autónomo espera una aprobación propia, `SelfWaitError`.
+- El canal humano lista, aprueba, rechaza y reconcilia. Una aprobación exitosa resincroniza el vault.
 
 Archivos:
 
+- `src/obsidian_okf_assistant/agent/tools.py`
 - `src/obsidian_okf_assistant/agent/runtime.py`
+- `src/obsidian_okf_assistant/agent/__init__.py`
 - `tests/agent/test_runtime.py`
 
 Verificación:

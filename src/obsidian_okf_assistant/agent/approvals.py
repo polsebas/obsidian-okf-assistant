@@ -1,0 +1,463 @@
+"""Tarjetas de aprobación. El disco se toca recién después del consumo único."""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from obsidian_okf_assistant.agent.errors import ApprovalError, UncertainMutationError
+from obsidian_okf_assistant.agent.models import (
+    ApprovalCard,
+    MutationRecord,
+    MutationStatus,
+    RiskClass,
+    RuntimeConfig,
+    TaskStatus,
+)
+from obsidian_okf_assistant.agent.policy import (
+    PolicyEngine,
+    ProposeDeletePayload,
+    ProposeWritePayload,
+)
+from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
+from obsidian_okf_assistant.memory.engine import MemoryEngine
+from obsidian_okf_assistant.memory.models import OperationalEventType
+from obsidian_okf_assistant.vault.errors import VaultConflictError, VaultPathError
+from obsidian_okf_assistant.vault.models import DeleteRequest, WriteRequest
+from obsidian_okf_assistant.vault.parse import resolve_inside_vault
+from obsidian_okf_assistant.vault.repository import VaultRepository
+from obsidian_okf_assistant.vault.write import sha256_text
+
+
+class ApprovalService:
+    """Prepara, consume y reconcilia mutaciones. No reintenta una escritura."""
+
+    def __init__(
+        self,
+        *,
+        policy: PolicyEngine,
+        store: SQLiteRuntimeStore,
+        vault: VaultRepository,
+        memory: MemoryEngine,
+        config: RuntimeConfig | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.policy = policy
+        self.store = store
+        self.vault = vault
+        self.memory = memory
+        self.config = config or RuntimeConfig()
+        self._clock = clock or (lambda: datetime.now(UTC))
+
+    def prepare_write(
+        self,
+        task_id: str,
+        request: WriteRequest,
+        summary: str,
+        *,
+        now: datetime | None = None,
+    ) -> ApprovalCard:
+        moment = now or self._clock()
+        self.policy.evaluate(
+            "propose_write",
+            ProposeWritePayload(
+                task_id=task_id,
+                source_path=request.source_path,
+                content=request.content,
+                summary=summary,
+                expected_sha256=request.expected_sha256,
+            ),
+        )
+        preview = self.vault.preview_write(request)
+        command_id = _command_id("write")
+        self.store.create_mutation(
+            command_id=command_id,
+            task_id=task_id,
+            source_path=request.source_path,
+            created_at=moment,
+            risk=RiskClass.HIGH,
+            expected_sha256=preview.expected_sha256,
+        )
+        self.store.set_mutation_payload(
+            command_id,
+            kind="write",
+            payload_json=_dump(
+                {
+                    "kind": "write",
+                    "source_path": request.source_path,
+                    "content": request.content,
+                    "expected_sha256": preview.expected_sha256,
+                    "proposed_sha256": preview.proposed_sha256,
+                }
+            ),
+        )
+        self.store.transition_mutation(
+            command_id,
+            MutationStatus.PREPARED,
+            moment,
+            approved_payload_hash=preview.payload_hash,
+        )
+        card = self.store.create_approval_card(
+            command_id=command_id,
+            approved_payload_hash=preview.payload_hash,
+            expected_sha256=preview.expected_sha256,
+            unified_diff=_with_summary(summary, preview.unified_diff),
+            created_at=moment,
+            ttl_seconds=self.config.approval_ttl_seconds,
+        )
+        self._park(task_id, moment)
+        return card
+
+    def prepare_delete(
+        self,
+        task_id: str,
+        source_path: str,
+        summary: str,
+        *,
+        now: datetime | None = None,
+    ) -> ApprovalCard:
+        moment = now or self._clock()
+        self.policy.evaluate(
+            "propose_delete",
+            ProposeDeletePayload(task_id=task_id, source_path=source_path, summary=summary),
+        )
+        origin = resolve_inside_vault(self.vault.vault_root, source_path)
+        if not origin.is_file():
+            raise ApprovalError(f"la nota no existe: {source_path}")
+        raw = origin.read_bytes()
+        expected = hashlib.sha256(raw).hexdigest()
+        payload_hash = _delete_hash(source_path, expected)
+        diff = _with_summary(summary, _delete_diff(source_path, raw))
+        command_id = _command_id("delete")
+        self.store.create_mutation(
+            command_id=command_id,
+            task_id=task_id,
+            source_path=source_path,
+            created_at=moment,
+            risk=RiskClass.HIGH,
+            expected_sha256=expected,
+        )
+        self.store.set_mutation_payload(
+            command_id,
+            kind="delete",
+            payload_json=_dump(
+                {
+                    "kind": "delete",
+                    "source_path": source_path,
+                    "expected_sha256": expected,
+                }
+            ),
+        )
+        self.store.transition_mutation(
+            command_id,
+            MutationStatus.PREPARED,
+            moment,
+            approved_payload_hash=payload_hash,
+        )
+        card = self.store.create_approval_card(
+            command_id=command_id,
+            approved_payload_hash=payload_hash,
+            expected_sha256=expected,
+            unified_diff=diff,
+            created_at=moment,
+            ttl_seconds=self.config.approval_ttl_seconds,
+        )
+        self._park(task_id, moment)
+        return card
+
+    def approve_card(
+        self,
+        command_id: str,
+        actor: str,
+        *,
+        now: datetime | None = None,
+    ) -> MutationRecord:
+        moment = now or self._clock()
+        mutation = self.store.get_mutation(command_id)
+        card = self.store.get_approval_card(command_id)
+        if mutation.status is not MutationStatus.PREPARED or card.consumed_at is not None:
+            raise ApprovalError(f"la tarjeta {command_id} no está preparada")
+        if card.expires_at <= _stamp(moment):
+            self.store.transition_mutation(command_id, MutationStatus.REJECTED_NO_EFFECT, moment)
+            self._move(mutation.task_id, TaskStatus.EXPIRED, moment)
+            raise ApprovalError(f"la tarjeta {command_id} está vencida")
+        kind, payload = self._checked_payload(card)
+        self.store.consume_approval(command_id, moment)
+        self.store.transition_mutation(command_id, MutationStatus.DISPATCHED, moment)
+        self._move(mutation.task_id, TaskStatus.RUNNING, moment)
+        self._event(OperationalEventType.TOOL_INVOKED, f"{actor} {command_id}", moment)
+        try:
+            self._apply(command_id, kind, payload)
+        except VaultConflictError as exc:
+            record = self.store.transition_mutation(
+                command_id,
+                MutationStatus.REJECTED_NO_EFFECT,
+                moment,
+            )
+            self._event(OperationalEventType.TOOL_REJECTED, f"{actor} {command_id} {exc}", moment)
+            return record
+        except Exception as exc:
+            self.store.transition_mutation(command_id, MutationStatus.UNCERTAIN, moment)
+            self._move(mutation.task_id, TaskStatus.RECONCILING, moment)
+            self._event(OperationalEventType.TOOL_FAILED, f"{actor} {command_id} {exc}", moment)
+            raise UncertainMutationError(f"efecto incierto en {mutation.source_path}") from exc
+        self._event(OperationalEventType.TOOL_SUCCEEDED, f"{actor} {command_id}", moment)
+        record = self.store.transition_mutation(command_id, MutationStatus.SUCCEEDED, moment)
+        self.memory.sync_vault()
+        return record
+
+    def reject_card(
+        self,
+        command_id: str,
+        actor: str,
+        reason: str = "",
+        *,
+        now: datetime | None = None,
+    ) -> MutationRecord:
+        moment = now or self._clock()
+        mutation = self.store.get_mutation(command_id)
+        card = self.store.get_approval_card(command_id)
+        if mutation.status is not MutationStatus.PREPARED:
+            raise ApprovalError(f"la tarjeta {command_id} no está preparada")
+        self._event(
+            OperationalEventType.TOOL_REJECTED,
+            f"{actor} rechazó {command_id} {reason}".strip(),
+            moment,
+        )
+        if card.consumed_at is None and card.expires_at > _stamp(moment):
+            self.store.consume_approval(command_id, moment)
+        record = self.store.transition_mutation(
+            command_id,
+            MutationStatus.REJECTED_NO_EFFECT,
+            moment,
+        )
+        task = self.store.get_task(mutation.task_id)
+        if task.status is TaskStatus.WAITING:
+            self._move(mutation.task_id, TaskStatus.RUNNING, moment)
+        return record
+
+    def reconcile_uncertain(
+        self,
+        command_id: str,
+        *,
+        sla_expired: bool = False,
+        now: datetime | None = None,
+    ) -> MutationRecord:
+        moment = now or self._clock()
+        mutation = self.store.get_mutation(command_id)
+        if mutation.status is not MutationStatus.UNCERTAIN:
+            raise ApprovalError(f"{command_id} no está UNCERTAIN")
+        kind, payload = self.store.mutation_payload(command_id)
+        if payload is None:
+            return self._manual(command_id, mutation.task_id, moment)
+        parsed = _load(payload)
+        if sla_expired:
+            return self._manual(command_id, mutation.task_id, moment)
+        if kind == "delete":
+            outcome = _delete_outcome(self.vault, mutation.source_path, _optional_str(parsed, "expected_sha256"))
+        else:
+            outcome = _write_outcome(
+                self.vault,
+                mutation.source_path,
+                _required_str(parsed, "proposed_sha256"),
+                _optional_str(parsed, "expected_sha256"),
+            )
+        if outcome == "succeeded":
+            record = self.store.transition_mutation(command_id, MutationStatus.SUCCEEDED, moment)
+            self.memory.sync_vault()
+            self._move(mutation.task_id, TaskStatus.RUNNING, moment)
+            return record
+        if outcome == "rejected":
+            record = self.store.transition_mutation(
+                command_id,
+                MutationStatus.REJECTED_NO_EFFECT,
+                moment,
+            )
+            self._move(mutation.task_id, TaskStatus.RUNNING, moment)
+            return record
+        return self._manual(command_id, mutation.task_id, moment)
+
+    def _apply(self, command_id: str, kind: str, payload: dict[str, object]) -> None:
+        if kind == "delete":
+            expected = _optional_str(payload, "expected_sha256")
+            self.vault.delete(
+                DeleteRequest(
+                    source_path=_required_str(payload, "source_path"),
+                    command_id=command_id,
+                    expected_sha256=expected,
+                )
+            )
+            return
+        self.vault.write_note_atomic(
+            WriteRequest(
+                source_path=_required_str(payload, "source_path"),
+                content=_required_str(payload, "content"),
+                expected_sha256=_optional_str(payload, "expected_sha256"),
+            )
+        )
+
+    def _checked_payload(self, card: ApprovalCard) -> tuple[str, dict[str, object]]:
+        kind, raw = self.store.mutation_payload(card.command_id)
+        if raw is None:
+            raise ApprovalError(f"la mutación {card.command_id} no tiene payload")
+        payload = _load(raw)
+        digest = _payload_digest(kind, payload)
+        if digest != card.approved_payload_hash:
+            raise ApprovalError(f"el hash de {card.command_id} no coincide")
+        if kind == "write":
+            content = _required_str(payload, "content")
+            if sha256_text(content) != _required_str(payload, "proposed_sha256"):
+                raise ApprovalError(f"proposed_sha256 de {card.command_id} no coincide")
+        expected = _optional_str(payload, "expected_sha256")
+        if expected != card.expected_sha256:
+            raise ApprovalError(f"expected_sha256 de {card.command_id} no coincide")
+        return kind, payload
+
+    def _park(self, task_id: str, moment: datetime) -> None:
+        task = self.store.get_task(task_id)
+        if task.status is TaskStatus.CREATED:
+            self._move(task_id, TaskStatus.RUNNING, moment)
+        task = self.store.get_task(task_id)
+        if task.status is TaskStatus.RUNNING:
+            self._move(task_id, TaskStatus.WAITING, moment)
+
+    def _move(self, task_id: str, nxt: TaskStatus, moment: datetime) -> None:
+        self.store.transition_task(task_id, nxt, moment)
+
+    def _manual(self, command_id: str, task_id: str, moment: datetime) -> MutationRecord:
+        record = self.store.transition_mutation(command_id, MutationStatus.MANUAL_REVIEW, moment)
+        self._move(task_id, TaskStatus.WAITING, moment)
+        return record
+
+    def _event(self, event_type: OperationalEventType, text: str, moment: datetime) -> None:
+        self.memory.record_tool_event(
+            namespace="session",
+            event_type=event_type,
+            text=text,
+            created_at=moment,
+        )
+
+
+def _command_id(prefix: str) -> str:
+    return f"{prefix}-{uuid4().hex}"
+
+
+def _stamp(value: datetime) -> str:
+    moment = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    return moment.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def _dump(payload: dict[str, object]) -> str:
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+
+def _load(raw: str) -> dict[str, object]:
+    loaded = json.loads(raw)
+    if not isinstance(loaded, dict):
+        raise ApprovalError("payload inválido")
+    parsed: dict[str, object] = {}
+    for key, value in loaded.items():
+        if not isinstance(key, str):
+            raise ApprovalError("payload inválido")
+        parsed[key] = value
+    return parsed
+
+
+def _required_str(payload: dict[str, object], key: str) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str) or value == "":
+        raise ApprovalError(f"falta {key}")
+    return value
+
+
+def _optional_str(payload: dict[str, object], key: str) -> str | None:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ApprovalError(f"{key} inválido")
+    return value
+
+
+def _delete_hash(source_path: str, expected_sha256: str) -> str:
+    raw = f"delete\n{source_path}\n{expected_sha256}".encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _payload_digest(kind: str, payload: dict[str, object]) -> str:
+    if kind == "delete":
+        return _delete_hash(
+            _required_str(payload, "source_path"),
+            _required_str(payload, "expected_sha256"),
+        )
+    return sha256_text(
+        "\n".join(
+            (
+                _required_str(payload, "source_path"),
+                _optional_str(payload, "expected_sha256") or "",
+                _required_str(payload, "content"),
+            )
+        )
+    )
+
+
+def _with_summary(summary: str, diff: str) -> str:
+    if summary == "":
+        return diff
+    return f"{summary}\n{diff}"
+
+
+def _delete_diff(source_path: str, raw: bytes) -> str:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise VaultPathError(f"{source_path} no es UTF-8") from exc
+    lines = difflib.unified_diff(
+        text.splitlines(keepends=True),
+        [],
+        fromfile=source_path,
+        tofile="/dev/null",
+    )
+    return "".join(lines)
+
+
+def _file_sha256(vault: VaultRepository, source_path: str) -> str | None:
+    path = resolve_inside_vault(vault.vault_root, source_path)
+    if not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_outcome(
+    vault: VaultRepository,
+    source_path: str,
+    proposed_sha256: str,
+    expected_sha256: str | None,
+) -> str:
+    try:
+        current = _file_sha256(vault, source_path)
+    except OSError:
+        return "manual"
+    if current == proposed_sha256:
+        return "succeeded"
+    if current == expected_sha256 or (expected_sha256 is None and current is None):
+        return "rejected"
+    return "manual"
+
+
+def _delete_outcome(vault: VaultRepository, source_path: str, expected_sha256: str | None) -> str:
+    try:
+        origin = _file_sha256(vault, source_path)
+        trash = vault.vault_root.resolve() / ".trash" / source_path
+        trash_hash = hashlib.sha256(trash.read_bytes()).hexdigest() if trash.is_file() else None
+    except OSError:
+        return "manual"
+    if origin is None and trash_hash is not None and trash_hash == expected_sha256:
+        return "succeeded"
+    if origin is not None and origin == expected_sha256 and trash_hash is None:
+        return "rejected"
+    return "manual"

@@ -1,0 +1,307 @@
+"""PEP/PDP y compuerta de herramientas. Ninguna mutación saltea esta frontera."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path, PurePosixPath
+from typing import Protocol
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from obsidian_okf_assistant.agent.errors import PolicyDeniedError
+from obsidian_okf_assistant.agent.models import ApprovalCard, RiskClass
+from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
+from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
+from obsidian_okf_assistant.memory.engine import MemoryEngine
+from obsidian_okf_assistant.memory.models import (
+    MemoryQuery,
+    OperationalEventType,
+    SemanticCategory,
+    SemanticRecord,
+)
+from obsidian_okf_assistant.vault.errors import VaultConflictError
+from obsidian_okf_assistant.vault.models import WriteRequest
+from obsidian_okf_assistant.vault.parse import resolve_inside_vault
+from obsidian_okf_assistant.vault.repository import VaultRepository
+
+_LOW = frozenset(
+    {
+        "read_note",
+        "search_memory",
+        "expand_evidence",
+        "audit_unlinked",
+        "load_skill",
+        "load_skill_resource",
+        "record_semantic_fact",
+    }
+)
+_MUTATING = frozenset({"create_inbox_note", "propose_write", "propose_delete"})
+
+
+class PolicyEffect(StrEnum):
+    """Qué puede hacer la compuerta después del PDP."""
+
+    EXECUTE = "EXECUTE"
+    PREPARE = "PREPARE"
+
+
+class PolicyDecision(BaseModel):
+    """Resultado del PDP. No autoriza a saltarse el efecto."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tool_name: str
+    risk: RiskClass
+    effect: PolicyEffect
+
+
+class ReadNotePayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_path: str
+
+
+class SearchMemoryPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    text: str
+    scopes: tuple[str, ...] | None = None
+
+
+class ExpandEvidencePayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    fact_id: str
+
+
+class AuditUnlinkedPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class LoadSkillPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+
+
+class LoadSkillResourcePayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    relative_path: str
+
+
+class RecordSemanticFactPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    fact_id: str
+    text: str
+    scope: str = "personal"
+    category: SemanticCategory = SemanticCategory.FACT
+
+
+class CreateInboxNotePayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_path: str
+    content: str
+    expected_sha256: str | None = None
+
+
+class ProposeWritePayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    task_id: str
+    source_path: str
+    content: str
+    summary: str
+    expected_sha256: str | None = None
+
+
+class ProposeDeletePayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    task_id: str
+    source_path: str
+    summary: str
+
+
+_SCHEMAS: dict[str, type[BaseModel]] = {
+    "read_note": ReadNotePayload,
+    "search_memory": SearchMemoryPayload,
+    "expand_evidence": ExpandEvidencePayload,
+    "audit_unlinked": AuditUnlinkedPayload,
+    "load_skill": LoadSkillPayload,
+    "load_skill_resource": LoadSkillResourcePayload,
+    "record_semantic_fact": RecordSemanticFactPayload,
+    "create_inbox_note": CreateInboxNotePayload,
+    "propose_write": ProposeWritePayload,
+    "propose_delete": ProposeDeletePayload,
+}
+
+
+class ApprovalPreparer(Protocol):
+    """Lo que la compuerta necesita de las tarjetas, sin importar el servicio."""
+
+    def prepare_write(self, task_id: str, request: WriteRequest, summary: str) -> ApprovalCard:
+        """Arma una tarjeta de escritura. No toca el disco."""
+
+    def prepare_delete(self, task_id: str, source_path: str, summary: str) -> ApprovalCard:
+        """Arma una tarjeta de borrado. No toca el disco."""
+
+
+class PolicyEngine:
+    """PDP determinista. Si el store falla, la excepción sale y no hay permiso."""
+
+    def __init__(self, store: SQLiteRuntimeStore, vault: VaultRepository) -> None:
+        self.store = store
+        self.vault = vault
+
+    def evaluate(self, tool_name: str, payload: BaseModel) -> PolicyDecision:
+        source_path = getattr(payload, "source_path", None)
+        if tool_name in _MUTATING and isinstance(source_path, str):
+            blocking = self.store.blocking_mutations(source_path)
+            if blocking:
+                raise PolicyDeniedError(
+                    f"{source_path} tiene una mutación en {blocking[0].status.value}"
+                )
+        if tool_name in _LOW:
+            return PolicyDecision(tool_name=tool_name, risk=RiskClass.LOW, effect=PolicyEffect.EXECUTE)
+        if tool_name == "create_inbox_note":
+            return self._inbox(payload)
+        if tool_name in {"propose_write", "propose_delete"}:
+            return PolicyDecision(tool_name=tool_name, risk=RiskClass.HIGH, effect=PolicyEffect.PREPARE)
+        raise PolicyDeniedError(f"herramienta desconocida: {tool_name}")
+
+    def _inbox(self, payload: BaseModel) -> PolicyDecision:
+        source_path = str(getattr(payload, "source_path", ""))
+        expected = getattr(payload, "expected_sha256", None)
+        if expected is not None:
+            raise PolicyDeniedError("create_inbox_note solo crea; expected_sha256 debe ser nulo")
+        if not _under_inbox(source_path):
+            raise PolicyDeniedError("create_inbox_note solo escribe bajo Inbox/")
+        destination = resolve_inside_vault(self.vault.vault_root, source_path)
+        if destination.is_file():
+            raise PolicyDeniedError("la nota ya existe; usá propose_write")
+        return PolicyDecision(
+            tool_name="create_inbox_note",
+            risk=RiskClass.MEDIUM,
+            effect=PolicyEffect.EXECUTE,
+        )
+
+
+class ToolGateway:
+    """Valida, consulta el PDP, anota el Ledger y recién ahí ejecuta."""
+
+    def __init__(
+        self,
+        *,
+        policy: PolicyEngine,
+        memory: MemoryEngine,
+        vault: VaultRepository,
+        skills: SkillsLoader,
+        approvals: ApprovalPreparer,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.policy = policy
+        self.memory = memory
+        self.vault = vault
+        self.skills = skills
+        self.approvals = approvals
+        self._clock = clock or (lambda: datetime.now(UTC))
+
+    def invoke(self, name: str, payload: Mapping[str, object]) -> str:
+        schema = _SCHEMAS.get(name)
+        if schema is None:
+            raise PolicyDeniedError(f"herramienta desconocida: {name}")
+        try:
+            parsed = schema.model_validate(dict(payload))
+        except ValidationError as exc:
+            raise PolicyDeniedError(f"payload inválido para {name}") from exc
+        decision = self.policy.evaluate(name, parsed)
+        self._event(OperationalEventType.TOOL_INVOKED, name)
+        try:
+            result = self._execute(parsed, decision)
+        except VaultConflictError as exc:
+            self._event(OperationalEventType.TOOL_REJECTED, f"{name} {exc}")
+            raise
+        except PolicyDeniedError:
+            raise
+        except Exception as exc:
+            self._event(OperationalEventType.TOOL_FAILED, f"{name} {exc}")
+            raise
+        self._event(OperationalEventType.TOOL_SUCCEEDED, name)
+        return result
+
+    def _execute(self, payload: BaseModel, decision: PolicyDecision) -> str:
+        if isinstance(payload, ProposeWritePayload) and decision.effect is PolicyEffect.PREPARE:
+            card = self.approvals.prepare_write(payload.task_id, _as_write(payload), payload.summary)
+            return f"PREPARED {card.command_id}"
+        if isinstance(payload, ProposeDeletePayload) and decision.effect is PolicyEffect.PREPARE:
+            card = self.approvals.prepare_delete(payload.task_id, payload.source_path, payload.summary)
+            return f"PREPARED {card.command_id}"
+        if isinstance(payload, ReadNotePayload):
+            note = self.vault.parse_note(Path(payload.source_path))
+            return f"{note.source_path}\n{note.body}"
+        if isinstance(payload, SearchMemoryPayload):
+            found = self.memory.query(MemoryQuery(text=payload.text, scopes=payload.scopes))
+            lines = [item.text for item in found.facts]
+            lines.extend(item.text for item in found.passages)
+            return "\n".join(lines)
+        if isinstance(payload, ExpandEvidencePayload):
+            return self.memory.expand_evidence(payload.fact_id)
+        if isinstance(payload, AuditUnlinkedPayload):
+            return "\n".join(self.vault.audit_unlinked())
+        if isinstance(payload, LoadSkillPayload):
+            return self.skills.load_level2(payload.name).body
+        if isinstance(payload, LoadSkillResourcePayload):
+            return self.skills.load_level3_resource(payload.name, payload.relative_path)
+        if isinstance(payload, RecordSemanticFactPayload):
+            stored = self.memory.record_semantic(
+                SemanticRecord(
+                    fact_id=payload.fact_id,
+                    namespace="session",
+                    scope=payload.scope,
+                    category=payload.category,
+                    text=payload.text,
+                    created_at=self._clock().isoformat(timespec="seconds"),
+                )
+            )
+            return stored.fact_id
+        if isinstance(payload, CreateInboxNotePayload):
+            request = WriteRequest(
+                source_path=payload.source_path,
+                content=payload.content,
+                expected_sha256=None,
+            )
+            self.vault.write_note_atomic(request)
+            self.memory.sync_vault()
+            return f"created {request.source_path}"
+        raise PolicyDeniedError(f"efecto no permitido para {decision.tool_name}")
+
+    def _event(self, event_type: OperationalEventType, text: str) -> None:
+        self.memory.record_tool_event(
+            namespace="session",
+            event_type=event_type,
+            text=text,
+            created_at=self._clock(),
+        )
+
+
+def _under_inbox(source_path: str) -> bool:
+    path = PurePosixPath(source_path)
+    if path.is_absolute() or ".." in path.parts or len(path.parts) < 2:
+        return False
+    if path.parts[0] != "Inbox" or path.suffix != ".md":
+        return False
+    return all(part not in {"", ".", ".."} and not part.startswith(".") for part in path.parts)
+
+
+def _as_write(payload: ProposeWritePayload) -> WriteRequest:
+    return WriteRequest(
+        source_path=payload.source_path,
+        content=payload.content,
+        expected_sha256=payload.expected_sha256,
+    )

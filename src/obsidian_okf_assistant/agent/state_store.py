@@ -57,6 +57,13 @@ CREATE TABLE IF NOT EXISTS autonomous_runs (
     origin TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS agent_messages (
+    message_id INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -71,6 +78,7 @@ class SQLiteRuntimeStore:
         self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(_SCHEMA)
+        self._ensure_mutation_payload_columns()
 
     def close(self) -> None:
         self._conn.close()
@@ -322,6 +330,113 @@ class SQLiteRuntimeStore:
             return streak
 
         return self._persist(write)
+
+    def get_task(self, task_id: str) -> TaskRecord:
+        row = self._conn.execute(
+            "SELECT task_id, status, title, created_at, updated_at FROM tasks WHERE task_id = ?",
+            (task_id,),
+        ).fetchone()
+        if row is None:
+            raise AgentError(f"no existe la tarea {task_id}")
+        return TaskRecord(
+            task_id=str(row[0]),
+            status=TaskStatus(str(row[1])),
+            title=str(row[2]),
+            created_at=str(row[3]),
+            updated_at=str(row[4]),
+        )
+
+    def get_mutation(self, command_id: str) -> MutationRecord:
+        return _mutation_from_row(self._mutation_row(command_id))
+
+    def get_approval_card(self, command_id: str) -> ApprovalCard:
+        row = self._conn.execute(
+            """
+            SELECT command_id, approved_payload_hash, expected_sha256, unified_diff,
+                   created_at, expires_at, consumed_at
+            FROM approval_cards WHERE command_id = ?
+            """,
+            (command_id,),
+        ).fetchone()
+        if row is None:
+            raise ApprovalError(f"no existe la tarjeta {command_id}")
+        return _card_from_row(tuple(row))
+
+    def set_mutation_payload(self, command_id: str, *, kind: str, payload_json: str) -> None:
+        def write() -> None:
+            self._mutation_row(command_id)
+            self._conn.execute(
+                "UPDATE mutations SET kind = ?, payload_json = ? WHERE command_id = ?",
+                (kind, payload_json, command_id),
+            )
+
+        self._persist(write)
+
+    def mutation_payload(self, command_id: str) -> tuple[str, str | None]:
+        row = self._conn.execute(
+            "SELECT kind, payload_json FROM mutations WHERE command_id = ?",
+            (command_id,),
+        ).fetchone()
+        if row is None:
+            raise AgentError(f"no existe la mutación {command_id}")
+        payload = None if row[1] is None else str(row[1])
+        return str(row[0]), payload
+
+    def consecutive_autonomous_turns(self, task_id: str) -> int:
+        """Racha autónoma ya persistida, sin insertar el turno nuevo."""
+        exists = self._conn.execute(
+            "SELECT 1 FROM tasks WHERE task_id = ?",
+            (task_id,),
+        ).fetchone()
+        if exists is None:
+            raise AgentError(f"no existe la tarea {task_id}")
+        rows = self._conn.execute(
+            "SELECT origin FROM autonomous_runs WHERE task_id = ? ORDER BY run_id DESC",
+            (task_id,),
+        ).fetchall()
+        streak = 0
+        for row in rows:
+            if str(row[0]) != TurnOrigin.AUTONOMOUS.value:
+                break
+            streak += 1
+        return streak
+
+    def append_session_message(
+        self,
+        session_id: str,
+        role: str,
+        content: str,
+        created_at: datetime,
+    ) -> None:
+        stamp = _stamp(created_at)
+        self._persist(
+            lambda: self._conn.execute(
+                """
+                INSERT INTO agent_messages (session_id, role, content, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (session_id, role, content, stamp),
+            )
+        )
+
+    def session_messages(self, session_id: str) -> tuple[tuple[str, str], ...]:
+        rows = self._conn.execute(
+            """
+            SELECT role, content FROM agent_messages
+            WHERE session_id = ? ORDER BY message_id
+            """,
+            (session_id,),
+        ).fetchall()
+        return tuple((str(row[0]), str(row[1])) for row in rows)
+
+    def _ensure_mutation_payload_columns(self) -> None:
+        columns = {str(row[1]) for row in self._conn.execute("PRAGMA table_info(mutations)")}
+        if "kind" not in columns:
+            self._conn.execute(
+                "ALTER TABLE mutations ADD COLUMN kind TEXT NOT NULL DEFAULT 'write'"
+            )
+        if "payload_json" not in columns:
+            self._conn.execute("ALTER TABLE mutations ADD COLUMN payload_json TEXT")
 
     def _mutation_row(self, command_id: str) -> tuple[object, ...]:
         row = self._conn.execute(

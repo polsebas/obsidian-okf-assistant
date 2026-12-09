@@ -67,7 +67,13 @@ TASK_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
         {TaskStatus.RUNNING, TaskStatus.EXPIRED, TaskStatus.CANCELLED, TaskStatus.FAILED}
     ),
     TaskStatus.RECONCILING: frozenset(
-        {TaskStatus.RUNNING, TaskStatus.SUCCEEDED, TaskStatus.FAILED, TaskStatus.CANCELLED}
+        {
+            TaskStatus.RUNNING,
+            TaskStatus.WAITING,
+            TaskStatus.SUCCEEDED,
+            TaskStatus.FAILED,
+            TaskStatus.CANCELLED,
+        }
     ),
     TaskStatus.SUCCEEDED: _TERMINAL_TASKS,
     TaskStatus.FAILED: _TERMINAL_TASKS,
@@ -183,7 +189,7 @@ class TurnRequest(BaseModel):
 
 
 class TurnResult(BaseModel):
-    """Turno registrado y racha autónoma resultante."""
+    """Turno registrado, respuesta y bloques de contexto usados."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -191,6 +197,9 @@ class TurnResult(BaseModel):
     origin: TurnOrigin
     text: str
     autonomous_streak: int
+    reply: str = ""
+    static_prefix: str = ""
+    dynamic_block: str = ""
 
 
 class RuntimeConfig(BaseModel):

@@ -28,7 +28,7 @@ class UncertainMutationError(AgentError):
 
 
 class SelfWaitError(AgentError):
-    """La racha autónoma llegó al tope."""
+    """El turno autónomo espera una aprobación que él mismo tendría que producir."""
 
 
 class SkillLoadError(AgentError):

@@ -44,10 +44,10 @@ src/obsidian_okf_assistant/agent/
   state_store.py     # M3-T1 SQLiteRuntimeStore
   skills_loader.py   # M3-T2
   model_ladder.py    # M3-T2
-  gateway.py         # M3-T3 ToolGateway
-  policy.py          # M3-T3 PolicyEngine
-  approval.py        # M3-T3 ApprovalService
-  runtime.py         # M3-T4 agente universal y turnos
+  policy.py          # M3-T3 PolicyEngine y ToolGateway
+  approvals.py       # M3-T3 ApprovalService
+  tools.py           # M3-T4 catálogo tipado, solo vía ToolGateway
+  runtime.py         # M3-T4 AssistantRuntime
 tests/agent/
 ```
 
@@ -84,7 +84,7 @@ Transiciones válidas (`TASK_TRANSITIONS`):
 | `CREATED` | `RUNNING`, `CANCELLED` |
 | `RUNNING` | `WAITING`, `RECONCILING`, `SUCCEEDED`, `FAILED`, `CANCELLED` |
 | `WAITING` | `RUNNING`, `EXPIRED`, `CANCELLED`, `FAILED` |
-| `RECONCILING` | `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED` |
+| `RECONCILING` | `RUNNING`, `WAITING`, `SUCCEEDED`, `FAILED`, `CANCELLED` |
 | `SUCCEEDED`, `FAILED`, `CANCELLED`, `EXPIRED` | ninguna |
 
 ### Mutaciones
@@ -117,11 +117,12 @@ Consumo único: `consume` escribe `consumed_at` una sola vez. La segunda vez, o 
 
 Si el efecto en disco no se puede afirmar, la mutación queda en `UNCERTAIN` y la tarea en `RECONCILING`. El PDP bloquea otra mutación del mismo `source_path`. No hay reintento ciego.
 
-La reconciliación es determinista, *read-after-write*: se vuelve a leer el archivo y se compara con `expected_sha256` y el hash del payload aprobado.
+La reconciliación es determinista, *read-after-write*: se vuelve a leer el archivo y no se reintenta la escritura.
 
-- Coincide con el resultado esperado: `SUCCEEDED`.
-- Sigue el estado previo: `REJECTED_NO_EFFECT` o `COMPENSATING` según el caso.
-- Sigue sin poder afirmarse: `MANUAL_REVIEW`.
+- En una escritura, si el SHA-256 del archivo es `proposed_sha256`: `SUCCEEDED`, sync del vault y la tarea vuelve a `RUNNING`.
+- Si el archivo sigue en `expected_sha256`, o no existe cuando `expected_sha256` era nulo: `REJECTED_NO_EFFECT` y la tarea vuelve a `RUNNING`.
+- En un borrado, si el origen ya no está y `.trash/<source_path>` conserva `expected_sha256`: `SUCCEEDED`. Si el origen sigue intacto y no está en la papelera: `REJECTED_NO_EFFECT`.
+- Cualquier otro caso, o `sla_expired`, queda en `MANUAL_REVIEW` y la tarea en `WAITING`. `RECONCILING → WAITING` existe para ese estacionamiento.
 
 Esa máquina se implementa en M3-T3. M3-T1 solo deja los estados y el bloqueo por path en el store.
 
@@ -153,7 +154,7 @@ Fail-closed: si la guarda de presupuesto o el Ledger lanzan `BudgetExceededError
 
 ## Proactividad
 
-Un turno `AUTONOMOUS` solo corre si el conteo atómico de autónomos consecutivos de la tarea es menor que `max_autonomous_turns`. Al llegar al tope, `SelfWaitError` y la tarea pasa a `WAITING`. Un turno `USER` corta la racha.
+Un turno `AUTONOMOUS` solo corre si la racha ya persistida es menor que `max_autonomous_turns`. Si la alcanzaría, `BudgetExceededError` y ese turno no se registra. Si el turno autónomo pide esperar una aprobación o una condición que la misma tarea tendría que producir, o la tarea ya está `WAITING`, `SelfWaitError`. Un turno `USER` corta la racha.
 
 Si el presupuesto o el Ledger fallan, el turno se detiene. No hay otro intento con otro modelo.
 
