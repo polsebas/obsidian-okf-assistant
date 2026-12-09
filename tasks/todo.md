@@ -456,7 +456,9 @@ Spec: `specs/SPEC-obsidian-plugin.md`.
 
 ## M6-T1 — fastapi, fixtures, schemas y auth
 
-Depende de M4-T3. No implementar junto con esta spec.
+Estado: completada.
+
+Depende de M4-T3.
 
 Criterios de aceptación:
 
@@ -484,6 +486,8 @@ uv run pytest tests/channels/local_api/test_contract_fixtures.py
 ```
 
 ## M6-T2 — API local
+
+Estado: completada.
 
 Depende de M6-T1.
 

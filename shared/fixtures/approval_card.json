@@ -1,0 +1,9 @@
+{
+  "command_id": "write-1",
+  "approved_payload_hash": "abc123",
+  "expected_sha256": null,
+  "unified_diff": "--- a/projects/nota.md\n+++ b/projects/nota.md\n+hola\n",
+  "created_at": "2026-12-09T15:00:00+00:00",
+  "expires_at": "2026-12-10T15:00:00+00:00",
+  "consumed_at": null
+}
