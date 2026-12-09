@@ -14,7 +14,11 @@ dependencies = [
     "pyyaml>=6.0",
     "memgraphrag-core @ git+https://github.com/polsebas/memgraphrag-core.git@d18076ca933d4d09104065c465d157f52a503adb",
     "ollama>=0.4",
+    "rich>=13",
 ]
+
+[project.scripts]
+assistant = "obsidian_okf_assistant.channels.cli:main"
 
 [dependency-groups]
 dev = [

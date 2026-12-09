@@ -1,0 +1,136 @@
+"""Entorno del CLI. No pisa variables que el proceso ya trae."""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Mapping, MutableMapping
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+_ASSIGNMENT = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+
+
+class CLIConfigError(Exception):
+    """La configuración no alcanza para abrir el canal."""
+
+
+class CLISettings(BaseModel):
+    """Valores ya resueltos. No lee el entorno por su cuenta."""
+
+    model_config = ConfigDict(frozen=True)
+
+    vault_root: Path
+    assistant_data_dir: Path
+    skills_root: Path
+    ollama_host: str = "http://127.0.0.1:11434"
+    router_model: str = "qwen3.5:3b"
+    primary_model: str = "qwen3.5:9b"
+    heavy_model: str = "qwen3.5:14b"
+    approval_ttl_seconds: int = 86400
+    max_autonomous_turns: int = 3
+
+    @classmethod
+    def load(cls, *, cwd: Path, base: Mapping[str, str] | None = None) -> CLISettings:
+        merged = merged_environ(cwd=cwd, base=base)
+        vault = merged.get("OKF_VAULT_ROOT")
+        if vault is None or vault.strip() == "":
+            raise CLIConfigError("falta OKF_VAULT_ROOT")
+        try:
+            return cls(
+                vault_root=_resolve(vault, cwd),
+                assistant_data_dir=_resolve(merged.get("ASSISTANT_DATA_DIR", ".assistant"), cwd),
+                skills_root=_resolve(merged.get("OKF_SKILLS_ROOT", "skills"), cwd),
+                ollama_host=merged.get("OLLAMA_HOST", "http://127.0.0.1:11434"),
+                router_model=merged.get("LLM_MODEL_ROUTER", "qwen3.5:3b"),
+                primary_model=merged.get("LLM_MODEL_PRIMARY", "qwen3.5:9b"),
+                heavy_model=merged.get("LLM_MODEL_HEAVY", "qwen3.5:14b"),
+                approval_ttl_seconds=_as_int(
+                    merged.get("APPROVAL_TTL_SECONDS"),
+                    86400,
+                    "APPROVAL_TTL_SECONDS",
+                ),
+                max_autonomous_turns=_as_int(
+                    merged.get("MAX_AUTONOMOUS_TURNS"),
+                    3,
+                    "MAX_AUTONOMOUS_TURNS",
+                ),
+            )
+        except ValidationError as exc:
+            raise CLIConfigError("CLISettings inválido") from exc
+
+    def validate_paths(self) -> None:
+        """El vault tiene que existir. El directorio de datos se crea."""
+        if not self.vault_root.is_dir():
+            raise CLIConfigError("OKF_VAULT_ROOT no es un directorio")
+        self.assistant_data_dir.mkdir(parents=True, exist_ok=True)
+
+
+def load_optional_assistant_config(assistant_dir: Path) -> dict[str, str]:
+    """Lee ``.assistant/cli.env`` si ``assistant init`` ya lo dejó. Si no, vacío."""
+    path = assistant_dir / "cli.env"
+    found: dict[str, str] = {}
+    if path.is_file():
+        apply_dotenv(_read_env(path), found)
+    return found
+
+
+def merged_environ(*, cwd: Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Copia el entorno, suma ``.env`` y después ``cli.env``. Lo ya definido gana."""
+    merged = dict(os.environ if base is None else base)
+    dotenv = cwd / ".env"
+    if dotenv.is_file():
+        apply_dotenv(_read_env(dotenv), merged)
+    assistant_dir = _resolve(merged.get("ASSISTANT_DATA_DIR", ".assistant"), cwd)
+    for key, value in load_optional_assistant_config(assistant_dir).items():
+        if key not in merged:
+            merged[key] = value
+    return merged
+
+
+def apply_dotenv(text: str, environ: MutableMapping[str, str]) -> None:
+    """Completa claves ausentes. No reemplaza las que ya están."""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line == "" or line.startswith("#"):
+            continue
+        match = _ASSIGNMENT.fullmatch(line)
+        if match is None:
+            raise CLIConfigError("línea inválida en .env")
+        key = match.group(1)
+        if key in environ:
+            continue
+        environ[key] = _unquote(match.group(2).strip())
+
+
+def _read_env(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CLIConfigError("no se pudo leer .env") from exc
+
+
+def _unquote(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        return value[1:-1]
+    return value
+
+
+def _resolve(value: str, cwd: Path) -> Path:
+    path = Path(value)
+    if path.is_absolute():
+        return path
+    return cwd / path
+
+
+def _as_int(value: str | None, default: int, name: str) -> int:
+    if value is None or value.strip() == "":
+        return default
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise CLIConfigError(f"{name} inválido") from exc
+    if parsed < 0:
+        raise CLIConfigError(f"{name} inválido")
+    return parsed

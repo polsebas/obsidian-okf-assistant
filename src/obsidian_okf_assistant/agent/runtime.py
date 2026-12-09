@@ -15,7 +15,9 @@ from obsidian_okf_assistant.agent.model_ladder import ModelFactory, ModelSpec
 from obsidian_okf_assistant.agent.models import (
     ApprovalCard,
     MutationRecord,
+    MutationStatus,
     RuntimeConfig,
+    TaskRecord,
     TaskStatus,
     TurnOrigin,
     TurnRequest,
@@ -26,7 +28,7 @@ from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
 from obsidian_okf_assistant.agent.tools import build_agent_tools
 from obsidian_okf_assistant.memory.engine import MemoryEngine
-from obsidian_okf_assistant.memory.models import MemoryQuery
+from obsidian_okf_assistant.memory.models import MemoryQuery, SyncReport
 from obsidian_okf_assistant.vault.repository import VaultRepository
 
 _CONSTITUTION = (
@@ -142,7 +144,7 @@ class AssistantRuntime:
 
     def build_dynamic_block(self, request: TurnRequest) -> str:
         """Memoria, restricciones vigentes y poda. Cambia de turno a turno."""
-        found = self.memory.query(MemoryQuery(text=request.text))
+        found = self.memory.query(MemoryQuery(text=request.text, scopes=request.scopes))
         lines = ["[MEMORY]"]
         lines.extend(item.text for item in found.facts)
         lines.extend(item.text for item in found.passages)
@@ -166,6 +168,18 @@ class AssistantRuntime:
 
     def list_pending_cards(self, *, now: datetime | None = None) -> tuple[ApprovalCard, ...]:
         return self.store.pending_cards(now or self._clock())
+
+    def list_reconciling_mutations(self) -> tuple[MutationRecord, ...]:
+        return self.store.list_mutations((MutationStatus.UNCERTAIN, MutationStatus.MANUAL_REVIEW))
+
+    def get_card(self, command_id: str) -> ApprovalCard:
+        return self.store.get_approval_card(command_id)
+
+    def ensure_task(self, task_id: str, title: str, *, now: datetime | None = None) -> TaskRecord:
+        try:
+            return self.store.get_task(task_id)
+        except AgentError:
+            return self.store.create_task(task_id, title, now or self._clock())
 
     def approve_card(
         self,
@@ -199,8 +213,8 @@ class AssistantRuntime:
             now=now,
         )
 
-    def sync_vault(self) -> None:
-        self.memory.sync_vault()
+    def sync_vault(self) -> SyncReport:
+        return self.memory.sync_vault()
 
     def _remember(self, moment: datetime, user_message: str, reply: str) -> None:
         if not self.store.session_messages(self.session_id):

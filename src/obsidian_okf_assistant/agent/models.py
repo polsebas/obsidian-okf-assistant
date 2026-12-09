@@ -186,6 +186,7 @@ class TurnRequest(BaseModel):
     task_id: str
     origin: TurnOrigin
     text: str
+    scopes: tuple[str, ...] | None = None
 
 
 class TurnResult(BaseModel):

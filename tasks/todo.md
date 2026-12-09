@@ -372,7 +372,9 @@ Spec: `specs/SPEC-cli-channel.md`.
 
 ## M4-T1 — rich, entrypoint, .env y CLISettings
 
-Depende de M3-T4. No implementar junto con esta spec.
+Estado: completada.
+
+Depende de M3-T4.
 
 Criterios de aceptación:
 
@@ -397,6 +399,8 @@ uv run pytest tests/channels/cli/test_config.py
 
 ## M4-T2 — Paneles
 
+Estado: completada.
+
 Depende de M4-T1.
 
 Criterios de aceptación:
@@ -418,6 +422,8 @@ uv run pytest tests/channels/cli/test_render.py
 ```
 
 ## M4-T3 — Subcomandos, chat y REPL
+
+Estado: completada.
 
 Depende de M4-T2.
 

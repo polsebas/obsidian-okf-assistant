@@ -1,0 +1,307 @@
+"""Despacho de ``assistant``. El vault se toca solo a través del runtime."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Protocol
+
+from rich.console import Console
+
+from obsidian_okf_assistant.agent.errors import AgentError
+from obsidian_okf_assistant.agent.models import (
+    ApprovalCard,
+    MutationRecord,
+    RuntimeConfig,
+    TaskRecord,
+    TurnOrigin,
+    TurnRequest,
+    TurnResult,
+)
+from obsidian_okf_assistant.agent.runtime import AssistantRuntime
+from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
+from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
+from obsidian_okf_assistant.channels.cli.config import CLIConfigError, CLISettings
+from obsidian_okf_assistant.channels.cli.render import (
+    render_card,
+    render_cards,
+    render_error,
+    render_help,
+    render_mutation,
+    render_reply,
+    render_skills,
+    render_sync,
+    render_unlinked,
+)
+from obsidian_okf_assistant.memory.engine import MemoryEngine
+from obsidian_okf_assistant.memory.errors import MemoryError
+from obsidian_okf_assistant.memory.models import SyncReport
+from obsidian_okf_assistant.vault.errors import VaultError
+from obsidian_okf_assistant.vault.repository import VaultRepository
+
+_ACTOR = "cli-user"
+
+
+class ChannelRuntime(Protocol):
+    """Lo que el canal usa del runtime. Los tests pueden sustituirlo."""
+
+    vault: VaultRepository
+    skills: SkillsLoader
+
+    def sync_vault(self) -> SyncReport:
+        """Sincroniza el vault y devuelve el reporte."""
+
+    def ensure_task(self, task_id: str, title: str) -> TaskRecord:
+        """Abre la tarea del chat si todavía no existe."""
+
+    def run_turn(self, request: TurnRequest) -> TurnResult:
+        """Ejecuta un turno de origen humano."""
+
+    def list_pending_cards(self) -> tuple[ApprovalCard, ...]:
+        """Tarjetas PREPARED vigentes."""
+
+    def list_reconciling_mutations(self) -> tuple[MutationRecord, ...]:
+        """Mutaciones UNCERTAIN o MANUAL_REVIEW."""
+
+    def get_card(self, command_id: str) -> ApprovalCard:
+        """Una tarjeta, aunque ya no esté pendiente."""
+
+    def approve_card(self, command_id: str, actor: str) -> MutationRecord:
+        """Consume la tarjeta y ejecuta la mutación."""
+
+    def reject_card(self, command_id: str, actor: str, reason: str = "") -> MutationRecord:
+        """Rechaza sin tocar el disco."""
+
+    def reconcile_uncertain(self, command_id: str) -> MutationRecord:
+        """Lee el disco y cierra la mutación incierta."""
+
+
+RuntimeFactory = Callable[[CLISettings, argparse.Namespace], ChannelRuntime]
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    console: Console | None = None,
+    runtime_factory: RuntimeFactory | None = None,
+    cwd: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+    read_line: Callable[[], str] | None = None,
+) -> int:
+    """Punto de entrada. ``0`` éxito, ``1`` dominio o configuración, ``2`` argumentos."""
+    output = console or Console()
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return _status(exc.code)
+    try:
+        settings = CLISettings.load(cwd=cwd or Path.cwd(), base=environ)
+        settings.validate_paths()
+        factory = runtime_factory or build_runtime
+        runtime = factory(settings, args)
+        return _dispatch(args, runtime, output, read_line)
+    except (CLIConfigError, AgentError, MemoryError, VaultError, OSError) as exc:
+        render_error(output, exc, debug=bool(getattr(args, "debug", False)))
+        return 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="assistant")
+    parser.add_argument("--debug", action="store_true")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("sync", help="Sincroniza el vault con la memoria")
+    commands.add_parser("audit", help="Lista notas sin enlaces de entrada")
+    commands.add_parser("skills", help="Muestra el catálogo de skills")
+    cards = commands.add_parser("cards", help="Tarjetas de aprobación")
+    card_commands = cards.add_subparsers(dest="cards_command", required=True)
+    card_commands.add_parser("list", help="Pendientes y reconciliaciones")
+    show = card_commands.add_parser("show", help="Muestra una tarjeta")
+    show.add_argument("command_id")
+    approve = card_commands.add_parser("approve", help="Aprueba y ejecuta")
+    approve.add_argument("command_id")
+    approve.add_argument("--actor", default=_ACTOR)
+    reject = card_commands.add_parser("reject", help="Rechaza sin escribir")
+    reject.add_argument("command_id")
+    reject.add_argument("--reason", default="")
+    reject.add_argument("--actor", default=_ACTOR)
+    reconcile = card_commands.add_parser("reconcile", help="Relee el disco")
+    reconcile.add_argument("command_id")
+    chat = commands.add_parser("chat", help="Un turno o el REPL")
+    chat.add_argument("--session-id", default="cli-default")
+    chat.add_argument("--message", default=None)
+    chat.add_argument("--no-sync", action="store_true")
+    chat.add_argument("--scope", action="append", default=None)
+    chat.add_argument("--actor", default=_ACTOR)
+    return parser
+
+
+def build_runtime(settings: CLISettings, args: argparse.Namespace) -> AssistantRuntime:
+    """Arma el runtime real. Los tests inyectan otro factory."""
+    vault = VaultRepository(settings.vault_root, settings.assistant_data_dir)
+    memory = MemoryEngine.open(settings.assistant_data_dir / "memory.sqlite3", vault)
+    store = SQLiteRuntimeStore(settings.assistant_data_dir / "runtime.sqlite3")
+    return AssistantRuntime(
+        vault=vault,
+        memory=memory,
+        store=store,
+        skills=SkillsLoader(settings.skills_root),
+        config=RuntimeConfig(
+            approval_ttl_seconds=settings.approval_ttl_seconds,
+            max_autonomous_turns=settings.max_autonomous_turns,
+            ollama_host=settings.ollama_host,
+            router_model=settings.router_model,
+            primary_model=settings.primary_model,
+            heavy_model=settings.heavy_model,
+        ),
+        session_id=str(getattr(args, "session_id", "cli-default")),
+    )
+
+
+def _dispatch(
+    args: argparse.Namespace,
+    runtime: ChannelRuntime,
+    console: Console,
+    read_line: Callable[[], str] | None,
+) -> int:
+    command = str(args.command)
+    if command == "sync":
+        render_sync(console, runtime.sync_vault())
+        return 0
+    if command == "audit":
+        render_unlinked(console, runtime.vault.audit_unlinked())
+        return 0
+    if command == "skills":
+        render_skills(console, runtime.skills.render_level1_catalog())
+        return 0
+    if command == "cards":
+        return _cards(args, runtime, console)
+    if command == "chat":
+        return _chat(args, runtime, console, read_line)
+    render_error(console, CLIConfigError("comando desconocido"))
+    return 2
+
+
+def _cards(args: argparse.Namespace, runtime: ChannelRuntime, console: Console) -> int:
+    action = str(args.cards_command)
+    if action == "list":
+        render_cards(console, runtime.list_pending_cards(), runtime.list_reconciling_mutations())
+        return 0
+    command_id = str(args.command_id)
+    if action == "show":
+        render_card(console, runtime.get_card(command_id), actor=_ACTOR)
+        return 0
+    if action == "approve":
+        render_mutation(console, runtime.approve_card(command_id, str(args.actor)))
+        return 0
+    if action == "reject":
+        record = runtime.reject_card(command_id, str(args.actor), str(args.reason))
+        render_mutation(console, record)
+        return 0
+    if action == "reconcile":
+        render_mutation(console, runtime.reconcile_uncertain(command_id))
+        return 0
+    render_error(console, CLIConfigError("comando desconocido"))
+    return 2
+
+
+def _chat(
+    args: argparse.Namespace,
+    runtime: ChannelRuntime,
+    console: Console,
+    read_line: Callable[[], str] | None,
+) -> int:
+    if not bool(args.no_sync):
+        render_sync(console, runtime.sync_vault())
+    session_id = str(args.session_id)
+    actor = str(args.actor)
+    scopes = _scopes(args.scope)
+    runtime.ensure_task(session_id, "chat")
+    if args.message is not None:
+        _turn(runtime, console, session_id, str(args.message), actor, scopes)
+        return 0
+    reader = read_line or (lambda: console.input("> "))
+    while True:
+        try:
+            line = reader()
+        except EOFError:
+            return 0
+        text = line.strip()
+        if text == "":
+            continue
+        if text.startswith("/"):
+            if _slash(text, runtime, console, actor) == "exit":
+                return 0
+            continue
+        try:
+            _turn(runtime, console, session_id, text, actor, scopes)
+        except (CLIConfigError, AgentError, MemoryError, VaultError, OSError) as exc:
+            render_error(console, exc)
+    return 0
+
+
+def _turn(
+    runtime: ChannelRuntime,
+    console: Console,
+    session_id: str,
+    text: str,
+    actor: str,
+    scopes: tuple[str, ...] | None,
+) -> None:
+    before = {card.command_id for card in runtime.list_pending_cards()}
+    result = runtime.run_turn(
+        TurnRequest(task_id=session_id, origin=TurnOrigin.USER, text=text, scopes=scopes)
+    )
+    render_reply(console, result.reply)
+    for card in runtime.list_pending_cards():
+        if card.command_id not in before:
+            render_card(console, card, actor=actor)
+
+
+def _slash(text: str, runtime: ChannelRuntime, console: Console, actor: str) -> str:
+    parts = text.split(maxsplit=2)
+    head = parts[0]
+    try:
+        if head == "/exit":
+            return "exit"
+        if head == "/help":
+            render_help(console)
+            return "ok"
+        if head == "/sync":
+            render_sync(console, runtime.sync_vault())
+            return "ok"
+        if head == "/audit":
+            render_unlinked(console, runtime.vault.audit_unlinked())
+            return "ok"
+        if head == "/cards":
+            render_cards(console, runtime.list_pending_cards(), runtime.list_reconciling_mutations())
+            return "ok"
+        if head == "/approve" and len(parts) >= 2:
+            render_mutation(console, runtime.approve_card(parts[1], actor))
+            return "ok"
+        if head == "/reject" and len(parts) >= 2:
+            reason = parts[2] if len(parts) == 3 else ""
+            render_mutation(console, runtime.reject_card(parts[1], actor, reason))
+            return "ok"
+        if head == "/reconcile" and len(parts) >= 2:
+            render_mutation(console, runtime.reconcile_uncertain(parts[1]))
+            return "ok"
+        render_error(console, CLIConfigError("comando local desconocido"))
+    except (CLIConfigError, AgentError, MemoryError, VaultError, OSError) as exc:
+        render_error(console, exc)
+    return "ok"
+
+
+def _scopes(value: object) -> tuple[str, ...] | None:
+    if not isinstance(value, list) or not value:
+        return None
+    return tuple(str(item) for item in value)
+
+
+def _status(code: object) -> int:
+    if code is None or code == 0:
+        return 0
+    if isinstance(code, int):
+        return code
+    return 1

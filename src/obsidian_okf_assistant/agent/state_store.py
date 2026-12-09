@@ -267,6 +267,22 @@ class SQLiteRuntimeStore:
         ).fetchall()
         return tuple(_card_from_row(row) for row in rows)
 
+    def list_mutations(self, statuses: tuple[MutationStatus, ...]) -> tuple[MutationRecord, ...]:
+        if not statuses:
+            return ()
+        marks = ", ".join("?" for _ in statuses)
+        rows = self._conn.execute(
+            f"""
+            SELECT command_id, task_id, source_path, status, risk, approved_payload_hash,
+                   expected_sha256, created_at, updated_at
+            FROM mutations
+            WHERE status IN ({marks})
+            ORDER BY command_id
+            """,
+            [status.value for status in statuses],
+        ).fetchall()
+        return tuple(_mutation_from_row(row) for row in rows)
+
     def consume_approval(self, command_id: str, now: datetime) -> ApprovalCard:
         stamp = _stamp(now)
 
