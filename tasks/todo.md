@@ -543,7 +543,9 @@ Alcance v1: solo GitHub Issues. Telegram no entra en estas tareas.
 
 ## M5-T1 — Configuración fail-closed y bandeja SQLite
 
-Depende del núcleo del agente. No implementar junto con esta spec.
+Estado: completada.
+
+Depende del núcleo del agente.
 
 Criterios de aceptación:
 
@@ -568,6 +570,8 @@ uv run pytest tests/channels/messaging/test_inbox_store.py
 
 ## M5-T2 — GitHubIssuesBridge
 
+Estado: completada.
+
 Depende de M5-T1.
 
 Criterios de aceptación:
@@ -590,6 +594,8 @@ uv run pytest tests/channels/messaging/test_github_issues_bridge.py
 ```
 
 ## M5-T3 — Loop, comandos y secreto
+
+Estado: completada.
 
 Depende de M5-T2.
 
