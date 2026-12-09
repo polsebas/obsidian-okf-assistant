@@ -447,3 +447,82 @@ Verificación:
 ```bash
 uv run pytest tests/channels/cli/test_cli_commands.py tests/channels/cli/test_cli_chat.py
 ```
+
+# Módulo 6 — `obsidian-plugin`
+
+Spec: `specs/SPEC-obsidian-plugin.md`.
+
+`messaging-bridge` queda para después. M6-T3 y M6-T4 no se implementan en el turno de la API.
+
+## M6-T1 — fastapi, fixtures, schemas y auth
+
+Depende de M4-T3. No implementar junto con esta spec.
+
+Criterios de aceptación:
+
+- `pyproject.toml` depende de `fastapi>=0.115` y `uvicorn>=0.32`. `uv.lock` queda actualizado.
+- `.env.example` tiene `LOCAL_API_HOST`, `LOCAL_API_PORT` y `ASSISTANT_API_TOKEN`.
+- `shared/fixtures/` tiene `approval_card.json`, `turn_response.json`, `sync_report.json` y `error_response.json`.
+- Los DTOs de `schemas.py` son modelos congelados y los cuatro fixtures deserializan contra ellos.
+- `validate_loopback_host` solo acepta `127.0.0.1` y `localhost`.
+- El token, si está definido y no está vacío, se exige con `hmac.compare_digest`.
+
+Archivos:
+
+- `pyproject.toml`
+- `uv.lock`
+- `.env.example`
+- `shared/fixtures/*.json`
+- `src/obsidian_okf_assistant/channels/local_api/schemas.py`
+- `src/obsidian_okf_assistant/channels/local_api/auth.py`
+- `tests/channels/local_api/test_contract_fixtures.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/channels/local_api/test_contract_fixtures.py
+```
+
+## M6-T2 — API local
+
+Depende de M6-T1.
+
+Criterios de aceptación:
+
+- `create_app` expone `/health` sin token y los `/v1/` de sync, auditoría, turno, tarjetas, aprobar, rechazar y reconciliar.
+- El turno devuelve respuesta, tarjetas nuevas, fuentes y poda.
+- `PolicyDeniedError` es `403`, lo inexistente es `404`, `ApprovalError` y `VaultConflictError` son `409`, `BudgetExceededError` es `429` y `UncertainMutationError` es `503` con `code` `MUTATION_UNCERTAIN`.
+- `__main__` reutiliza `CLISettings` y no llama a uvicorn si el host no es loopback.
+- Los tests usan `TestClient` y un modelo scripted. No hay Ollama en vivo.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/channels/local_api/app.py`
+- `src/obsidian_okf_assistant/channels/local_api/__main__.py`
+- `src/obsidian_okf_assistant/channels/local_api/__init__.py`
+- `tests/channels/local_api/test_local_api.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/channels/local_api/test_local_api.py
+```
+
+## M6-T3 — Plugin TypeScript y vitest
+
+Depende de M6-T2. No implementar todavía.
+
+Criterios de aceptación:
+
+- `plugins/obsidian/` carga los cuatro fixtures con vitest.
+- El cliente HTTP usa `requestUrl` y manda `X-Assistant-Token` solo si hay token.
+
+## M6-T4 — UI del plugin
+
+Depende de M6-T3. No implementar todavía.
+
+Criterios de aceptación:
+
+- La UI crea nodos con `createEl` y `textContent`.
+- No hay `innerHTML` ni `app.vault.modify` ni `app.vault.delete`.
+- Aprobar y rechazar llaman a la API local.

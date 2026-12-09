@@ -114,3 +114,32 @@ Cada tarea es un PR. No se abre la siguiente con la anterior en rojo.
 - `assistant init`, `messaging-bridge` y `obsidian-plugin`.
 - Git dentro del vault del usuario.
 - Dependencias nuevas además de declarar `rich`.
+
+# Plan — Módulo 6 `obsidian-plugin`
+
+Spec: [`specs/SPEC-obsidian-plugin.md`](../specs/SPEC-obsidian-plugin.md).
+
+`messaging-bridge` sigue pendiente. Este módulo arranca después de `cli-channel` porque el plugin necesita la API local.
+
+```text
+M6-T1 fastapi, fixtures, schemas y auth
+  → M6-T2 API local loopback
+    → M6-T3 Plugin TypeScript y vitest de los fixtures
+      → M6-T4 UI del plugin, sin escribir el vault
+```
+
+Cada tarea es un PR. No se abre la siguiente con la anterior en rojo. M6-T3 y M6-T4 no se implementan junto con M6-T1 y M6-T2.
+
+## Decisiones que las tareas tienen que respetar
+
+- `fastapi` y `uvicorn` van en `dependencies`, sin extra opcional.
+- El servidor solo arranca en `127.0.0.1` o `localhost`.
+- `ASSISTANT_API_TOKEN` vacío deja `/v1/` abierto en loopback. Si tiene valor, el header `X-Assistant-Token` se compara con `hmac.compare_digest`.
+- `shared/fixtures/*.json` es el contrato. Python lo valida ya. Vitest entra en M6-T3.
+- El plugin usa `requestUrl`, `createEl` y `textContent`. No usa `innerHTML` ni `app.vault.modify` / `delete`.
+
+## Fuera de este módulo
+
+- `messaging-bridge`.
+- Git dentro del vault del usuario.
+- Escritura directa del vault desde el plugin.
