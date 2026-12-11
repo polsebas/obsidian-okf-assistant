@@ -203,3 +203,36 @@ Cada tarea es un PR. No se abre la siguiente con la anterior en rojo. OB-T3 no s
 - Telegram.
 - Git dentro del vault del usuario.
 - Cambios a `concept_id`, `chunk_id` o `shared/fixtures`.
+
+# Plan — Telegram Bridge
+
+Spec: [`specs/SPEC-telegram-bridge.md`](../specs/SPEC-telegram-bridge.md).
+
+El Módulo 5 queda como está: solo GitHub Issues. Telegram es otra tanda, al lado, con el mismo `SQLiteInboxStore`.
+
+```text
+TG-T1 Extra voice, settings, formato y transcripción
+  → TG-T2 TelegramBridge, voz y tarjetas
+    → TG-T3 Loop y alta en assistant init
+```
+
+Cada tarea es un PR. No se abre la siguiente con la anterior en rojo. TG-T3 no se implementa junto con TG-T1 y TG-T2.
+
+## Decisiones que las tareas tienen que respetar
+
+- Long-polling saliente con `httpx`. Sin webhooks, sin puerto y sin SDK de Telegram.
+- `faster-whisper>=1.1` vive en el extra `voice`. `VoiceTranscriber` es el protocolo. El import de `faster_whisper` es perezoso.
+- `TELEGRAM_ALLOWED_USER_IDS` vacío o inválido no arranca. `TELEGRAM_SCOPES` vacío deja `scopes=None`.
+- `from.id` se verifica antes de bajar audio, llamar al runtime o responder.
+- `/start`, `/help`, `/sync`, `/audit` y `/cards` no llaman al modelo.
+- Una tarjeta `PREPARED` es un mensaje aparte. `ap:` y `rj:` caben en 64 bytes. `rc:` aparece si la mutación queda `UNCERTAIN`.
+- El texto de Telegram no pasa de 4096 caracteres.
+- `update:{update_id}` y `cb:{callback_query_id}` no se reprocesan después de un reinicio.
+- El token y `/bot<token>/` no aparecen en logs ni en mensajes.
+- El archivo temporal del audio se borra en `finally`.
+
+## Fuera de TG-T1 y TG-T2
+
+- `__main__.py` y `init_wizard.py` (TG-T3).
+- Git dentro del vault del usuario.
+- Cambios a `concept_id`, `chunk_id` o `shared/fixtures`.

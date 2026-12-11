@@ -705,3 +705,95 @@ Criterios de aceptación:
 - `uv run assistant init` queda registrado.
 - Un vault nuevo termina en `INFRA_READY` sin un turno del modelo.
 - El ciclo init → entrevista → tarjeta única → approve cierra en `COMPLETED`.
+
+# Telegram Bridge
+
+Spec: `specs/SPEC-telegram-bridge.md`.
+
+El historial de M1–M6 y de Onboarding queda como está. Estas tareas no reabren esos módulos. TG-T3 no se implementa junto con TG-T1 y TG-T2.
+
+## TG-T1 — Extra `voice`, settings, formato y transcripción
+
+Estado: pendiente.
+
+Depende del puente de GitHub Issues.
+
+Criterios de aceptación:
+
+- `pyproject.toml` declara `voice = ["faster-whisper>=1.1"]` en `optional-dependencies`. No entra en `dependencies`.
+- `.env.example` tiene el token, la allowlist, los scopes vacíos, el timeout, el modelo de voz, el idioma y los topes de audio.
+- `TelegramBridgeSettings` rechaza token vacío y una allowlist vacía o con ids `<= 0`. `TELEGRAM_SCOPES` vacío deja `scopes=None`.
+- `sanitize_secret` redacta el token y `/bot<token>/`.
+- `format_telegram_reply` y `format_telegram_card` no pasan de 4096 caracteres. El diff largo cierra con `...[DIFF TRUNCATED]`.
+- `build_telegram_card_keyboard` usa `ap:` / `rj:` y, si `uncertain=True`, `rc:`. Cada `callback_data` mide como máximo 64 bytes.
+- `voice.py` se importa sin `faster-whisper`. Si falta el extra, `FasterWhisperTranscriber.transcribe` lanza `VoiceUnavailableError` e indica `uv sync --extra voice`.
+- `validate_voice_limits` corre antes de la descarga. `transcribe_temp_audio` borra el temporal en `finally`, también si `transcribe` falla.
+
+Archivos:
+
+- `pyproject.toml`
+- `uv.lock`
+- `.env.example`
+- `src/obsidian_okf_assistant/channels/messaging/config.py`
+- `src/obsidian_okf_assistant/channels/messaging/formatting.py`
+- `src/obsidian_okf_assistant/channels/messaging/voice.py`
+- `tests/channels/messaging/test_voice.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/channels/messaging/test_voice.py
+```
+
+## TG-T2 — `TelegramBridge`
+
+Estado: pendiente.
+
+Depende de TG-T1.
+
+Criterios de aceptación:
+
+- `poll_once` lee `getUpdates` con el offset de `SQLiteInboxStore` (`adapter="telegram"`) y deja el cursor en `max_update_id + 1`.
+- Un usuario fuera de la allowlist no dispara `getFile`, ni `sendMessage`, ni el runtime.
+- Un audio autorizado se transcribe y corre `run_turn` con `session_id=tg-{chat_id}`, `scopes=None` por defecto y `provenance="telegram_bridge"`. Si el alta está en `INFRA_READY`, el turno la pasa a `INTERVIEW_IN_PROGRESS`.
+- Cada tarjeta `PREPARED` sale con teclado `ap:` / `rj:`. Aprobar aplica la mutación. El segundo click avisa que ya se usó, sin excepción.
+- `rj:` rechaza. Si aprobar cae en `UNCERTAIN`, la respuesta trae `rc:`. Ese botón reconcilia.
+- El mismo `update_id` o el mismo `callback_query.id` no se reprocesa al reabrir la bandeja.
+- Un `httpx.HTTPError` con `/bot<token>/getUpdates` no deja el token en el log.
+- `__main__.py` e `init_wizard.py` no se modifican en esta tarea.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/channels/messaging/telegram.py`
+- `tests/channels/messaging/test_telegram_bridge.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/channels/messaging/test_telegram_bridge.py
+```
+
+## TG-T3 — Loop y `assistant init`
+
+Estado: pendiente.
+
+Depende de TG-T2.
+
+Criterios de aceptación:
+
+- `python -m obsidian_okf_assistant.channels.messaging.telegram` hace long-polling. `--once` hace una pasada. `SIGINT` y `SIGTERM` cortan el loop.
+- El entry de GitHub Issues sigue en su módulo.
+- `assistant init` puede guardar el token, la allowlist y los scopes vacíos en `.env`, atómico y en `0600`, sin imprimir el token.
+- Un 5xx, un timeout o un error de red se reintenta con backoff. El log pasa por el sanitizador.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/channels/messaging/telegram.py` (solo el entry, si no quedó en TG-T2)
+- `src/obsidian_okf_assistant/channels/cli/init_wizard.py`
+- tests del loop y del wizard
+
+Verificación:
+
+```bash
+uv run pytest tests/channels/messaging/ tests/channels/cli/test_init_wizard.py
+```
