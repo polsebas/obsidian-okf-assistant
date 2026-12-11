@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Protocol
@@ -23,6 +24,11 @@ from obsidian_okf_assistant.agent.runtime import AssistantRuntime
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
 from obsidian_okf_assistant.channels.cli.config import CLIConfigError, CLISettings
+from obsidian_okf_assistant.channels.cli.init_wizard import (
+    probe_github,
+    probe_ollama,
+    run_init_wizard,
+)
 from obsidian_okf_assistant.channels.cli.render import (
     render_card,
     render_cards,
@@ -96,8 +102,15 @@ def main(
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return _status(exc.code)
+    root = cwd or Path.cwd()
+    if args.command == "init":
+        try:
+            return _init_command(args, output, root, environ)
+        except (CLIConfigError, OSError) as exc:
+            render_error(output, exc, debug=bool(getattr(args, "debug", False)))
+            return 1
     try:
-        settings = CLISettings.load(cwd=cwd or Path.cwd(), base=environ)
+        settings = CLISettings.load(cwd=root, base=environ)
         settings.validate_paths()
         factory = runtime_factory or build_runtime
         runtime = factory(settings, args)
@@ -111,6 +124,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="assistant")
     parser.add_argument("--debug", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)
+    init = commands.add_parser("init", help="Prepara carpetas y deja el alta en INFRA_READY")
+    init.add_argument("--reset-interview", action="store_true")
+    init.add_argument("--env-file", default=None)
     commands.add_parser("sync", help="Sincroniza el vault con la memoria")
     commands.add_parser("audit", help="Lista notas sin enlaces de entrada")
     commands.add_parser("skills", help="Muestra el catálogo de skills")
@@ -135,6 +151,32 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--scope", action="append", default=None)
     chat.add_argument("--actor", default=_ACTOR)
     return parser
+
+
+def _init_command(
+    args: argparse.Namespace,
+    console: Console,
+    cwd: Path,
+    environ: Mapping[str, str] | None,
+) -> int:
+    import getpass
+
+    raw = args.env_file
+    env_path = cwd / ".env" if raw is None else Path(str(raw))
+    if not env_path.is_absolute():
+        env_path = cwd / env_path
+    base = dict(os.environ if environ is None else environ)
+    return run_init_wizard(
+        console=console,
+        input_fn=lambda prompt: console.input(prompt),
+        secret_fn=getpass.getpass,
+        ollama_probe_fn=probe_ollama,
+        github_probe_fn=probe_github,
+        env_path=env_path,
+        reset_interview=bool(args.reset_interview),
+        cwd=cwd,
+        environ=base,
+    )
 
 
 def build_runtime(settings: CLISettings, args: argparse.Namespace) -> AssistantRuntime:

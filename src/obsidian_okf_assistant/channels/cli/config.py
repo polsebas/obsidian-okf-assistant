@@ -7,6 +7,7 @@ import re
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
+import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 _ASSIGNMENT = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
@@ -70,16 +71,21 @@ class CLISettings(BaseModel):
 
 
 def load_optional_assistant_config(assistant_dir: Path) -> dict[str, str]:
-    """Lee ``.assistant/cli.env`` si ``assistant init`` ya lo dejó. Si no, vacío."""
+    """Lee ``cli.env`` y, si existen, los YAML. Lo que ya está en ``cli.env`` gana."""
     path = assistant_dir / "cli.env"
     found: dict[str, str] = {}
     if path.is_file():
         apply_dotenv(_read_env(path), found)
+    for name in ("assistant.yaml", "vault_config.yaml", "governance.yaml"):
+        loaded = _yaml_file(assistant_dir / name)
+        for key, value in _yaml_environ(name, loaded).items():
+            if key not in found:
+                found[key] = value
     return found
 
 
 def merged_environ(*, cwd: Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Copia el entorno, suma ``.env`` y después ``cli.env``. Lo ya definido gana."""
+    """El entorno gana, después ``.env``, después ``cli.env`` y al final los YAML."""
     merged = dict(os.environ if base is None else base)
     dotenv = cwd / ".env"
     if dotenv.is_file():
@@ -124,6 +130,51 @@ def _resolve(value: str, cwd: Path) -> Path:
     if path.is_absolute():
         return path
     return cwd / path
+
+
+def _yaml_file(path: Path) -> dict[str, object]:
+    if not path.is_file():
+        return {}
+    try:
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise CLIConfigError(f"no se pudo leer {path.name}") from exc
+    if loaded is None:
+        return {}
+    if not isinstance(loaded, dict):
+        raise CLIConfigError(f"{path.name} no es un mapping")
+    parsed: dict[str, object] = {}
+    for key, value in loaded.items():
+        if not isinstance(key, str):
+            raise CLIConfigError(f"{path.name} tiene una clave inválida")
+        parsed[key] = value
+    return parsed
+
+
+def _yaml_environ(name: str, data: dict[str, object]) -> dict[str, str]:
+    found: dict[str, str] = {}
+    if name == "assistant.yaml":
+        _put(found, "OLLAMA_HOST", data.get("ollama_host"))
+        _put(found, "LLM_MODEL_ROUTER", data.get("router_model"))
+        _put(found, "LLM_MODEL_PRIMARY", data.get("primary_model"))
+        _put(found, "LLM_MODEL_HEAVY", data.get("heavy_model"))
+        models = data.get("models")
+        if isinstance(models, dict):
+            _put(found, "LLM_MODEL_ROUTER", models.get("router"))
+            _put(found, "LLM_MODEL_PRIMARY", models.get("primary"))
+            _put(found, "LLM_MODEL_HEAVY", models.get("heavy"))
+    elif name == "vault_config.yaml":
+        _put(found, "OKF_VAULT_ROOT", data.get("vault_root"))
+        _put(found, "OKF_SKILLS_ROOT", data.get("skills_root"))
+    elif name == "governance.yaml":
+        _put(found, "GOVERNANCE_PROFILE", data.get("profile"))
+        _put(found, "GOVERNANCE_APPROVAL", data.get("approval"))
+    return found
+
+
+def _put(target: dict[str, str], key: str, value: object) -> None:
+    if isinstance(value, str) and value.strip() and key not in target:
+        target[key] = value.strip()
 
 
 def _as_bool(value: str | None, *, default: bool) -> bool:

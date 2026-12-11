@@ -1,0 +1,363 @@
+"""Init determinista, sin red y sin TTY."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+
+import httpx
+import pytest
+import yaml
+from rich.console import Console
+
+from obsidian_okf_assistant.agent.onboarding import (
+    DomainProfile,
+    OnboardingPatch,
+    OnboardingService,
+    OnboardingStatus,
+)
+from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
+from obsidian_okf_assistant.channels.cli.config import (
+    CLIConfigError,
+    CLISettings,
+    load_optional_assistant_config,
+)
+from obsidian_okf_assistant.channels.cli.init_wizard import (
+    probe_github,
+    probe_ollama,
+    run_init_wizard,
+)
+
+TOKEN = "ghp_super_secret_value"
+
+
+def test_new_okf_folder_reaches_infra_ready(tmp_path: Path) -> None:
+    code = _run(tmp_path, _answers(str(tmp_path / "notes")))
+    assert code == 0
+    assert (tmp_path / "notes" / "Inbox").is_dir()
+    assert (tmp_path / "notes" / "_meta").is_dir()
+    assert not any((tmp_path / "notes" / "_meta").glob("*.md"))
+    assert (tmp_path / ".assistant" / "memory.sqlite3").is_file()
+    assert (tmp_path / ".assistant" / "governance.yaml").is_file()
+    loaded = yaml.safe_load((tmp_path / ".assistant" / "governance.yaml").read_text(encoding="utf-8"))
+    assert loaded["profile"] == "conservative"
+    assert loaded["inbox"] == "free"
+    store = SQLiteRuntimeStore(tmp_path / ".assistant" / "runtime.sqlite3")
+    try:
+        assert store.get_onboarding_state().status is OnboardingStatus.INFRA_READY
+    finally:
+        store.close()
+
+
+def test_existing_vault_is_audited_without_changing_bytes(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    (vault / "projects").mkdir(parents=True)
+    (vault / "projects" / "suelta.md").write_text("hola\n", encoding="utf-8")
+    (vault / "projects" / "con.md").write_text("---\ntype: note\n---\n\ncon\n", encoding="utf-8")
+    before = _bytes(vault)
+    console = Console(record=True, no_color=True, width=120)
+    code = _run(
+        tmp_path,
+        _answers("vault", obsidian="s"),
+        console=console,
+    )
+    assert code == 0
+    assert _bytes(vault) == before
+    text = console.export_text()
+    assert "Notas: 2" in text
+    assert "Sin frontmatter: 1" in text
+
+
+def test_env_is_private_and_the_token_never_reaches_the_console(tmp_path: Path) -> None:
+    console = Console(record=True, no_color=True, width=120)
+    seen: list[str] = []
+
+    def probe(token: str, repo: str) -> bool:
+        seen.append(token)
+        assert repo == "acme/notes"
+        return False
+
+    code = _run(
+        tmp_path,
+        _answers(
+            "notes",
+            github="s",
+            repo="acme/notes",
+            authors="pablo",
+            probe="s",
+        ),
+        console=console,
+        secret_fn=lambda _prompt: TOKEN,
+        github_probe_fn=probe,
+    )
+    assert code == 0
+    assert seen == [TOKEN]
+    env = tmp_path / ".env"
+    assert TOKEN in env.read_text(encoding="utf-8")
+    assert TOKEN not in console.export_text()
+    assert oct(env.stat().st_mode & 0o777) == "0o600"
+    assert list(tmp_path.glob(".env-*.tmp")) == []
+
+
+def test_rerun_keeps_unrelated_env_and_interview_until_reset(tmp_path: Path) -> None:
+    assert _run(tmp_path, _answers("notes")) == 0
+    env = tmp_path / ".env"
+    env.write_text(env.read_text(encoding="utf-8") + "CUSTOM=keep\n", encoding="utf-8")
+    store = SQLiteRuntimeStore(tmp_path / ".assistant" / "runtime.sqlite3")
+    try:
+        OnboardingService(store).apply_patch(
+            OnboardingPatch(domains=(DomainProfile(slug="trabajo", title="Trabajo"),))
+        )
+        store.set_onboarding_status(OnboardingStatus.INTERVIEW_IN_PROGRESS)
+    finally:
+        store.close()
+    governance = (tmp_path / ".assistant" / "governance.yaml").read_bytes()
+    assert _run(tmp_path, _answers("notes")) == 0
+    text = env.read_text(encoding="utf-8")
+    assert "CUSTOM=keep" in text
+    assert "LLM_MODEL_ROUTER=" in text
+    assert (tmp_path / ".assistant" / "governance.yaml").read_bytes() == governance
+    store = SQLiteRuntimeStore(tmp_path / ".assistant" / "runtime.sqlite3")
+    try:
+        state = store.get_onboarding_state()
+        assert state.status is OnboardingStatus.INTERVIEW_IN_PROGRESS
+        assert state.draft.domains[0].slug == "trabajo"
+    finally:
+        store.close()
+
+    assert _run(tmp_path, _answers("notes"), reset_interview=True) == 0
+    store = SQLiteRuntimeStore(tmp_path / ".assistant" / "runtime.sqlite3")
+    try:
+        state = store.get_onboarding_state()
+        assert state.status is OnboardingStatus.INFRA_READY
+        assert state.draft.domains == ()
+    finally:
+        store.close()
+    assert "CUSTOM=keep" in env.read_text(encoding="utf-8")
+
+
+def test_yaml_files_fill_only_missing_settings(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    assistant = tmp_path / ".assistant"
+    assistant.mkdir()
+    (assistant / "cli.env").write_text("LLM_MODEL_ROUTER=from-cli\n", encoding="utf-8")
+    (assistant / "assistant.yaml").write_text(
+        "ollama_host: http://10.0.0.8:11434\n"
+        "models:\n"
+        "  router: from-yaml\n"
+        "  primary: primary-from-yaml\n"
+        "  heavy: heavy-from-yaml\n",
+        encoding="utf-8",
+    )
+    (assistant / "vault_config.yaml").write_text(
+        f"vault_root: {vault}\nskills_root: {tmp_path / 'skills'}\n",
+        encoding="utf-8",
+    )
+    (assistant / "governance.yaml").write_text(
+        "profile: strict\napproval: human\n",
+        encoding="utf-8",
+    )
+    found = load_optional_assistant_config(assistant)
+    assert found["LLM_MODEL_ROUTER"] == "from-cli"
+    assert found["LLM_MODEL_PRIMARY"] == "primary-from-yaml"
+    assert found["GOVERNANCE_PROFILE"] == "strict"
+    assert found["OKF_VAULT_ROOT"] == str(vault)
+    settings = CLISettings.load(cwd=tmp_path, base={"OKF_VAULT_ROOT": str(tmp_path / "otro")})
+    (tmp_path / "otro").mkdir()
+    assert settings.vault_root == tmp_path / "otro"
+    assert settings.router_model == "from-cli"
+    assert settings.primary_model == "primary-from-yaml"
+    assert settings.ollama_host == "http://10.0.0.8:11434"
+    (assistant / "assistant.yaml").write_text("[\n", encoding="utf-8")
+    with pytest.raises(CLIConfigError, match="assistant.yaml"):
+        load_optional_assistant_config(assistant)
+
+
+def test_catalog_empty_token_and_home_default(tmp_path: Path) -> None:
+    console = Console(record=True, no_color=True, width=120)
+    seen_host: list[str] = []
+
+    def catalog(host: str) -> tuple[bool, tuple[str, ...]]:
+        seen_host.append(host)
+        return True, ("custom:1", "custom:9")
+
+    code = _run(
+        tmp_path,
+        _answers("", github="s", repo="acme/notes", authors="pablo, ana", probe="s"),
+        console=console,
+        secret_fn=lambda _prompt: "   ",
+        ollama_probe_fn=catalog,
+        github_probe_fn=lambda _token, _repo: False,
+        environ={"OLLAMA_HOST": "http://10.9.9.9:11434"},
+    )
+    assert code == 1
+    text = console.export_text()
+    assert seen_host == ["http://10.9.9.9:11434"]
+    assert "Modelos en Ollama: custom:1, custom:9" in text
+    assert "Falta el token" in text
+    assert "   " not in text
+    assert not (tmp_path / ".env").exists()
+
+    quiet = Console(record=True, no_color=True, width=120)
+    assert (
+        _run(
+            tmp_path,
+            _answers(""),
+            console=quiet,
+            ollama_probe_fn=lambda _host: (True, ()),
+        )
+        == 0
+    )
+    assert "sin modelos" in quiet.export_text()
+    assert (tmp_path / "home" / "assistant-notes" / "Inbox").is_dir()
+    env = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "custom:" not in env
+
+
+def test_preserves_comments_quotes_and_rejects_a_broken_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = tmp_path / "ya"
+    vault.mkdir()
+    (tmp_path / ".env").write_text(
+        '# nota\nOLLAMA_HOST="http://quoted:11434"\nesto no es\nGITHUB_POLL_INTERVAL_SECONDS=10\n',
+        encoding="utf-8",
+    )
+    code = _run(
+        tmp_path,
+        _answers(str(vault), github="s", repo="acme/notes", authors="pablo", profile="strict", replace="s"),
+        secret_fn=lambda _prompt: "tok en claro",
+        github_probe_fn=lambda _token, _repo: True,
+    )
+    assert code == 0
+    text = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "# nota" in text
+    assert "esto no es" in text
+    assert "GITHUB_POLL_INTERVAL_SECONDS=10" in text
+    assert 'GITHUB_BRIDGE_TOKEN="tok en claro"' in text
+    loaded = yaml.safe_load((tmp_path / ".assistant" / "governance.yaml").read_text(encoding="utf-8"))
+    assert loaded["profile"] == "strict"
+    assert loaded["inbox"] == "approval_gated"
+    (vault / "roto.md").write_bytes(b"---\n[\n---\n")
+    before = (vault / "roto.md").read_bytes()
+    kept = (tmp_path / ".assistant" / "governance.yaml").read_bytes()
+    assert _run(tmp_path, _answers(str(vault), obsidian="s", profile="agile", replace="n")) == 0
+    assert (vault / "roto.md").read_bytes() == before
+    assert (tmp_path / ".assistant" / "governance.yaml").read_bytes() == kept
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disco")
+
+    monkeypatch.setattr("os.replace", boom)
+    with pytest.raises(CLIConfigError, match="governance.yaml"):
+        _run(tmp_path / "otro", _answers("notes", profile="agile"))
+
+
+def test_probes_and_rejected_answers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def offline(url: str, **_kwargs: object) -> httpx.Response:
+        del url
+        raise httpx.ConnectError("no")
+
+    monkeypatch.setattr(httpx, "get", offline)
+    assert probe_ollama("http://127.0.0.1:11434") == (False, ())
+    assert probe_github(TOKEN, "acme/notes") is False
+
+    def online(url: str, **kwargs: object) -> httpx.Response:
+        if "api.github.com" in url:
+            headers = kwargs.get("headers")
+            assert isinstance(headers, dict)
+            assert headers["Authorization"] == f"Bearer {TOKEN}"
+            return httpx.Response(200, json={})
+        if "/down/" in url:
+            return httpx.Response(503, text="no")
+        if "/bad-json/" in url:
+            return httpx.Response(200, text="not-json")
+        if "/nolist/" in url:
+            return httpx.Response(200, json={"models": {}})
+        return httpx.Response(200, json={"models": [{"name": "custom:1"}, "nope"]})
+
+    monkeypatch.setattr(httpx, "get", online)
+    assert probe_ollama("http://example.test") == (True, ("custom:1",))
+    assert probe_ollama("http://example.test/down") == (False, ())
+    assert probe_ollama("http://example.test/bad-json") == (False, ())
+    assert probe_ollama("http://example.test/nolist") == (True, ())
+    assert probe_github(TOKEN, "acme/notes") is True
+    assert _run(tmp_path, _answers("notes", models="solo-uno")) == 1
+    assert not (tmp_path / ".env").exists()
+    assert _run(tmp_path, _answers("ausente", obsidian="s")) == 1
+    assert _run(tmp_path, _answers("notes", profile="raro")) == 1
+    console = Console(record=True, no_color=True, width=120)
+    assert (
+        _run(
+            tmp_path,
+            _answers("notes", github="s", repo="acme", authors="pablo"),
+            console=console,
+            secret_fn=lambda _prompt: TOKEN,
+        )
+        == 1
+    )
+    assert TOKEN not in console.export_text()
+    assert not (tmp_path / ".env").exists()
+
+
+def _run(
+    tmp_path: Path,
+    answers: Callable[[str], str],
+    *,
+    console: Console | None = None,
+    secret_fn: Callable[[str], str] | None = None,
+    github_probe_fn: Callable[[str, str], bool] | None = None,
+    ollama_probe_fn: Callable[[str], tuple[bool, tuple[str, ...]]] | None = None,
+    reset_interview: bool = False,
+    environ: dict[str, str] | None = None,
+) -> int:
+    return run_init_wizard(
+        console=console or Console(record=True, no_color=True, width=120),
+        input_fn=answers,
+        secret_fn=secret_fn or (lambda _prompt: ""),
+        ollama_probe_fn=ollama_probe_fn or (lambda _host: (False, ())),
+        github_probe_fn=github_probe_fn or (lambda _token, _repo: False),
+        env_path=tmp_path / ".env",
+        reset_interview=reset_interview,
+        cwd=tmp_path,
+        environ={} if environ is None else environ,
+        home=tmp_path / "home",
+    )
+
+
+def _answers(
+    vault: str,
+    *,
+    obsidian: str = "n",
+    github: str = "n",
+    repo: str = "",
+    authors: str = "",
+    probe: str = "n",
+    models: str = "",
+    profile: str = "",
+    replace: str = "n",
+) -> Callable[[str], str]:
+    table = {
+        "Modelos (router": models,
+        "Obsidian": obsidian,
+        "Ruta del vault": vault,
+        "GitHub Issues": github,
+        "owner/repo": repo,
+        "Autores": authors,
+        "Probar la conexión": probe,
+        "Perfil de gobernanza": profile,
+        "Reemplazar": replace,
+    }
+
+    def answer(prompt: str) -> str:
+        for key, value in table.items():
+            if key in prompt:
+                return value
+        raise AssertionError(prompt)
+
+    return answer
+
+
+def _bytes(root: Path) -> dict[str, bytes]:
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+

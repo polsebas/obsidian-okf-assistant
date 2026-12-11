@@ -684,14 +684,19 @@ uv run pytest tests/agent/test_onboarding_runtime.py
 
 ## OB-T3 — `assistant init`
 
-Depende de OB-T2. No implementar junto con OB-T1 y OB-T2.
+Estado: completada.
+
+Depende de OB-T2.
 
 Criterios de aceptación:
 
-- `init_wizard.py` prepara `.assistant/` y deja `INFRA_READY`.
-- No llama al modelo y no escribe `_meta` ni los YAML finales.
+- `init_wizard.py` prepara `.assistant/` y deja `INFRA_READY` sin llamar al modelo.
+- No escribe `_meta/*.md`. El perfil base puede quedar en `governance.yaml`.
+- `.env` se escribe atómico, en `0600`, y el token no sale por la consola.
 
 ## OB-T4 — Comando en el CLI
+
+Estado: completada.
 
 Depende de OB-T3.
 
@@ -699,3 +704,4 @@ Criterios de aceptación:
 
 - `uv run assistant init` queda registrado.
 - Un vault nuevo termina en `INFRA_READY` sin un turno del modelo.
+- El ciclo init → entrevista → tarjeta única → approve cierra en `COMPLETED`.
