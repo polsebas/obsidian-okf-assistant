@@ -618,3 +618,80 @@ Verificación:
 ```bash
 uv run pytest tests/channels/messaging/test_runner.py
 ```
+
+# Onboarding
+
+Spec: `specs/SPEC-onboarding.md`.
+
+El historial de M1–M6 queda como está. Estas tareas no reabren esos módulos.
+
+## OB-T1 — Modelos, borrador y compilación
+
+Depende del núcleo del agente. No implementar junto con esta spec.
+
+Criterios de aceptación:
+
+- Los seis bloques, la rigidez y el estado son modelos congelados.
+- Un patch puede completar varios bloques y el cursor cae en el primer incompleto.
+- La segunda repregunta cierra el bloque con defaults.
+- `onboarding_state` sobrevive a reabrir `runtime.sqlite3`.
+- La compilación es determinista: cuatro `_meta/*.md`, tres YAML y un hash estable.
+- El compilador no copia secretos del entorno.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/onboarding.py`
+- `src/obsidian_okf_assistant/agent/state_store.py`
+- `tests/agent/test_onboarding_models.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_onboarding_models.py
+```
+
+## OB-T2 — Tarjeta única, tools y skill
+
+Depende de OB-T1.
+
+Criterios de aceptación:
+
+- `INFRA_READY` más un turno `USER` pasa a `INTERVIEW_IN_PROGRESS` sin cambiar el prefijo estático.
+- `save_onboarding_progress` solo toca SQLite. `propose_onboarding_commit` solo crea la tarjeta.
+- Aprobar escribe el lote, proyecta hechos por `scope` y marca `COMPLETED`.
+- Rechazar vuelve a `INTERVIEW_IN_PROGRESS` con el borrador intacto.
+- Una captura en Inbox durante la entrevista no mueve el checkpoint.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/approvals.py`
+- `src/obsidian_okf_assistant/agent/models.py`
+- `src/obsidian_okf_assistant/agent/policy.py`
+- `src/obsidian_okf_assistant/agent/tools.py`
+- `src/obsidian_okf_assistant/agent/runtime.py`
+- `skills/onboarding-interview/SKILL.md`
+- `tests/agent/test_onboarding_runtime.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_onboarding_runtime.py
+```
+
+## OB-T3 — `assistant init`
+
+Depende de OB-T2. No implementar junto con OB-T1 y OB-T2.
+
+Criterios de aceptación:
+
+- `init_wizard.py` prepara `.assistant/` y deja `INFRA_READY`.
+- No llama al modelo y no escribe `_meta` ni los YAML finales.
+
+## OB-T4 — Comando en el CLI
+
+Depende de OB-T3.
+
+Criterios de aceptación:
+
+- `uv run assistant init` queda registrado.
+- Un vault nuevo termina en `INFRA_READY` sin un turno del modelo.

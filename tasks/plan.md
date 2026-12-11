@@ -173,3 +173,33 @@ Cada tarea es un PR. No se abre la siguiente con la anterior en rojo.
 - Telegram.
 - Escritura directa del vault.
 - Git dentro del vault del usuario.
+
+# Plan — Onboarding
+
+Spec: [`specs/SPEC-onboarding.md`](../specs/SPEC-onboarding.md).
+
+La entrevista usa el agente que ya existe. La mutación final es una sola tarjeta `onboarding_commit`. `INFRA_READY` arranca la entrevista en el primer turno de usuario.
+
+```text
+OB-T1 Modelos, borrador y compilación del lote
+  → OB-T2 Tarjeta única, tools, arranque automático y skill
+    → OB-T3 assistant init determinista
+      → OB-T4 Alta del comando en el CLI
+```
+
+Cada tarea es un PR. No se abre la siguiente con la anterior en rojo. OB-T3 no se implementa junto con OB-T1 y OB-T2.
+
+## Decisiones que las tareas tienen que respetar
+
+- Fase A sin LLM: deja `INFRA_READY` y no escribe el lote.
+- Seis bloques, extracción oportunista y `max_reasks = 2`.
+- Un solo `approve_card` escribe `_meta/*.md`, los tres YAML y la proyección de memoria.
+- Rechazar la tarjeta vuelve a la entrevista y conserva el borrador.
+- El prefijo estático no cambia al arrancar la entrevista. El estado va en el bloque dinámico.
+- Cero secretos hacia el modelo.
+
+## Fuera de este plan
+
+- Telegram.
+- Git dentro del vault del usuario.
+- Cambios a `concept_id`, `chunk_id` o `shared/fixtures`.
