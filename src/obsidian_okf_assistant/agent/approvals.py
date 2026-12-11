@@ -18,6 +18,13 @@ from obsidian_okf_assistant.agent.models import (
     RuntimeConfig,
     TaskStatus,
 )
+from obsidian_okf_assistant.agent.onboarding import (
+    ONBOARDING_SOURCE,
+    OnboardingCommitBundle,
+    OnboardingStatus,
+    canonical_hash,
+    publish_onboarding_commit,
+)
 from obsidian_okf_assistant.agent.policy import (
     PolicyEngine,
     ProposeDeletePayload,
@@ -171,6 +178,55 @@ class ApprovalService:
         self._park(task_id, moment)
         return card
 
+    def prepare_onboarding_commit(
+        self,
+        task_id: str,
+        bundle: OnboardingCommitBundle,
+        summary: str,
+        *,
+        now: datetime | None = None,
+    ) -> ApprovalCard:
+        moment = now or self._clock()
+        canonical = bundle.canonical()
+        if canonical_hash(canonical) != bundle.payload_hash:
+            raise ApprovalError("el hash del lote no coincide")
+        command_id = _command_id("onboarding")
+        self.store.create_mutation(
+            command_id=command_id,
+            task_id=task_id,
+            source_path=ONBOARDING_SOURCE,
+            created_at=moment,
+            risk=RiskClass.HIGH,
+            expected_sha256=None,
+        )
+        self.store.set_mutation_payload(
+            command_id,
+            kind="onboarding_commit",
+            payload_json=_dump(
+                {
+                    "canonical": canonical,
+                    "kind": "onboarding_commit",
+                }
+            ),
+        )
+        self.store.transition_mutation(
+            command_id,
+            MutationStatus.PREPARED,
+            moment,
+            approved_payload_hash=bundle.payload_hash,
+        )
+        card = self.store.create_approval_card(
+            command_id=command_id,
+            approved_payload_hash=bundle.payload_hash,
+            expected_sha256=None,
+            unified_diff=_with_summary(summary, bundle.unified_diff),
+            created_at=moment,
+            ttl_seconds=self.config.approval_ttl_seconds,
+        )
+        self._park(task_id, moment)
+        self.store.set_onboarding_status(OnboardingStatus.AWAITING_CONFIRMATION, moment)
+        return card
+
     def approve_card(
         self,
         command_id: str,
@@ -240,6 +296,9 @@ class ApprovalService:
         task = self.store.get_task(mutation.task_id)
         if task.status is TaskStatus.WAITING:
             self._move(mutation.task_id, TaskStatus.RUNNING, moment)
+        kind, _payload = self.store.mutation_payload(command_id)
+        if kind == "onboarding_commit":
+            self.store.set_onboarding_status(OnboardingStatus.INTERVIEW_IN_PROGRESS, moment)
         return record
 
     def reconcile_uncertain(
@@ -284,6 +343,10 @@ class ApprovalService:
         return self._manual(command_id, mutation.task_id, moment)
 
     def _apply(self, command_id: str, kind: str, payload: dict[str, object]) -> None:
+        if kind == "onboarding_commit":
+            publish_onboarding_commit(self.vault, self.memory, payload, self._clock())
+            self.store.set_onboarding_status(OnboardingStatus.COMPLETED, self._clock())
+            return
         if kind == "delete":
             expected = _optional_str(payload, "expected_sha256")
             self.vault.delete(
@@ -310,6 +373,8 @@ class ApprovalService:
         digest = _payload_digest(kind, payload)
         if digest != card.approved_payload_hash:
             raise ApprovalError(f"el hash de {card.command_id} no coincide")
+        if kind == "onboarding_commit":
+            return kind, payload
         if kind == "write":
             content = _required_str(payload, "content")
             if sha256_text(content) != _required_str(payload, "proposed_sha256"):
@@ -391,6 +456,16 @@ def _delete_hash(source_path: str, expected_sha256: str) -> str:
 
 
 def _payload_digest(kind: str, payload: dict[str, object]) -> str:
+    if kind == "onboarding_commit":
+        canonical = payload.get("canonical")
+        if not isinstance(canonical, dict):
+            raise ApprovalError("falta canonical")
+        parsed: dict[str, object] = {}
+        for key, value in canonical.items():
+            if not isinstance(key, str):
+                raise ApprovalError("canonical inválido")
+            parsed[key] = value
+        return canonical_hash(parsed)
     if kind == "delete":
         return _delete_hash(
             _required_str(payload, "source_path"),

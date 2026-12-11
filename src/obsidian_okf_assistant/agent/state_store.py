@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 from obsidian_okf_assistant.agent.errors import AgentError, ApprovalError
 from obsidian_okf_assistant.agent.models import (
@@ -21,6 +21,9 @@ from obsidian_okf_assistant.agent.models import (
     ensure_mutation_transition,
     ensure_task_transition,
 )
+
+if TYPE_CHECKING:
+    from obsidian_okf_assistant.agent.onboarding import OnboardingState, OnboardingStatus
 
 _T = TypeVar("_T")
 _SCHEMA = """
@@ -63,6 +66,12 @@ CREATE TABLE IF NOT EXISTS agent_messages (
     role TEXT NOT NULL,
     content TEXT NOT NULL,
     created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS onboarding_state (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    status TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 """
 
@@ -232,6 +241,7 @@ class SQLiteRuntimeStore:
             unified_diff=unified_diff,
             created_at=_stamp(created),
             expires_at=_stamp(created + timedelta(seconds=ttl_seconds)),
+            operation=self._operation(command_id),
         )
         self._persist(
             lambda: self._conn.execute(
@@ -265,7 +275,7 @@ class SQLiteRuntimeStore:
             """,
             (stamp,),
         ).fetchall()
-        return tuple(_card_from_row(row) for row in rows)
+        return tuple(self._card_with_operation(_card_from_row(row)) for row in rows)
 
     def list_mutations(self, statuses: tuple[MutationStatus, ...]) -> tuple[MutationRecord, ...]:
         if not statuses:
@@ -274,7 +284,7 @@ class SQLiteRuntimeStore:
         rows = self._conn.execute(
             f"""
             SELECT command_id, task_id, source_path, status, risk, approved_payload_hash,
-                   expected_sha256, created_at, updated_at
+                   expected_sha256, created_at, updated_at, kind
             FROM mutations
             WHERE status IN ({marks})
             ORDER BY command_id
@@ -305,7 +315,9 @@ class SQLiteRuntimeStore:
                 "UPDATE approval_cards SET consumed_at = ? WHERE command_id = ?",
                 (stamp, command_id),
             )
-            return _card_from_row((row[0], row[1], row[2], row[3], row[4], row[5], stamp))
+            return self._card_with_operation(
+                _card_from_row((row[0], row[1], row[2], row[3], row[4], row[5], stamp))
+            )
 
         return self._persist(write)
 
@@ -315,7 +327,7 @@ class SQLiteRuntimeStore:
         rows = self._conn.execute(
             f"""
             SELECT command_id, task_id, source_path, status, risk, approved_payload_hash,
-                   expected_sha256, created_at, updated_at
+                   expected_sha256, created_at, updated_at, kind
             FROM mutations
             WHERE source_path = ? AND status IN ({marks})
             ORDER BY command_id
@@ -376,7 +388,7 @@ class SQLiteRuntimeStore:
         ).fetchone()
         if row is None:
             raise ApprovalError(f"no existe la tarjeta {command_id}")
-        return _card_from_row(tuple(row))
+        return self._card_with_operation(_card_from_row(tuple(row)))
 
     def set_mutation_payload(self, command_id: str, *, kind: str, payload_json: str) -> None:
         def write() -> None:
@@ -445,6 +457,68 @@ class SQLiteRuntimeStore:
         ).fetchall()
         return tuple((str(row[0]), str(row[1])) for row in rows)
 
+    def get_onboarding_state(self) -> OnboardingState:
+        from obsidian_okf_assistant.agent.onboarding import OnboardingState
+
+        row = self._conn.execute(
+            "SELECT state_json FROM onboarding_state WHERE singleton = 1"
+        ).fetchone()
+        if row is None:
+            return OnboardingState()
+        return OnboardingState.model_validate_json(str(row[0]))
+
+    def save_onboarding_state(self, state: OnboardingState, updated_at: datetime | None = None) -> None:
+        from obsidian_okf_assistant.agent.onboarding import OnboardingState
+
+        if not isinstance(state, OnboardingState):
+            raise AgentError("estado de onboarding inválido")
+        stamp = _stamp(updated_at or datetime.now(UTC))
+        raw = state.model_dump_json()
+
+        def write() -> None:
+            self._conn.execute(
+                """
+                INSERT INTO onboarding_state (singleton, status, state_json, updated_at)
+                VALUES (1, ?, ?, ?)
+                ON CONFLICT(singleton) DO UPDATE SET
+                    status = excluded.status,
+                    state_json = excluded.state_json,
+                    updated_at = excluded.updated_at
+                """,
+                (state.status.value, raw, stamp),
+            )
+
+        self._persist(write)
+
+    def set_onboarding_status(
+        self,
+        status: OnboardingStatus,
+        updated_at: datetime | None = None,
+    ) -> OnboardingState:
+        from obsidian_okf_assistant.agent.onboarding import OnboardingStatus
+
+        if not isinstance(status, OnboardingStatus):
+            raise AgentError("estado de onboarding inválido")
+        current = self.get_onboarding_state()
+        nxt = current.model_copy(update={"status": status})
+        self.save_onboarding_state(nxt, updated_at)
+        return nxt
+
+    def _operation(self, command_id: str) -> str:
+        row = self._conn.execute(
+            "SELECT kind FROM mutations WHERE command_id = ?",
+            (command_id,),
+        ).fetchone()
+        if row is None or row[0] is None:
+            return "write"
+        return str(row[0])
+
+    def _card_with_operation(self, card: ApprovalCard) -> ApprovalCard:
+        operation = self._operation(card.command_id)
+        if operation == card.operation:
+            return card
+        return card.model_copy(update={"operation": operation})
+
     def _ensure_mutation_payload_columns(self) -> None:
         columns = {str(row[1]) for row in self._conn.execute("PRAGMA table_info(mutations)")}
         if "kind" not in columns:
@@ -458,7 +532,7 @@ class SQLiteRuntimeStore:
         row = self._conn.execute(
             """
             SELECT command_id, task_id, source_path, status, risk, approved_payload_hash,
-                   expected_sha256, created_at, updated_at
+                   expected_sha256, created_at, updated_at, kind
             FROM mutations WHERE command_id = ?
             """,
             (command_id,),
@@ -500,6 +574,9 @@ def _next_streak(conn: sqlite3.Connection, task_id: str, origin: TurnOrigin) -> 
 def _mutation_from_row(row: tuple[object, ...]) -> MutationRecord:
     payload = None if row[5] is None else str(row[5])
     expected = None if row[6] is None else str(row[6])
+    operation = "write"
+    if len(row) > 9 and row[9] is not None:
+        operation = str(row[9])
     return MutationRecord(
         command_id=str(row[0]),
         task_id=str(row[1]),
@@ -510,6 +587,7 @@ def _mutation_from_row(row: tuple[object, ...]) -> MutationRecord:
         expected_sha256=expected,
         created_at=str(row[7]),
         updated_at=str(row[8]),
+        operation=operation,
     )
 
 

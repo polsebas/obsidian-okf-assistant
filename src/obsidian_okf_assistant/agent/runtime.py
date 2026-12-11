@@ -24,6 +24,11 @@ from obsidian_okf_assistant.agent.models import (
     TurnRequest,
     TurnResult,
 )
+from obsidian_okf_assistant.agent.onboarding import (
+    OnboardingService,
+    OnboardingStatus,
+    render_onboarding_block,
+)
 from obsidian_okf_assistant.agent.policy import PolicyEngine, ToolGateway
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
@@ -46,7 +51,7 @@ _CONSTITUTION = (
 _TOOL_RULES = (
     "Herramientas: read_note, search_memory, expand_evidence, audit_unlinked, "
     "load_skill, load_skill_resource, record_semantic_fact, create_inbox_note, "
-    "propose_write, propose_delete. "
+    "propose_write, propose_delete, save_onboarding_progress, propose_onboarding_commit. "
     "Para crear una nota nueva rápida en Inbox/: "
     'create_inbox_note(source_path="Inbox/<slug>.md", content="...") '
     "con frontmatter mínimo (type: note). "
@@ -90,6 +95,7 @@ class AssistantRuntime:
         self.session_id = session_id
         self._clock = clock or (lambda: datetime.now(UTC))
         self.policy = PolicyEngine(store, vault)
+        self.onboarding = OnboardingService(store)
         self.approvals = ApprovalService(
             policy=self.policy,
             store=store,
@@ -104,6 +110,7 @@ class AssistantRuntime:
             vault=vault,
             skills=skills,
             approvals=self.approvals,
+            onboarding=self.onboarding,
             clock=self._clock,
         )
         self.tools = build_agent_tools(self.gateway)
@@ -138,6 +145,8 @@ class AssistantRuntime:
                 )
             if task.status is TaskStatus.WAITING or _asks_self_wait(request.text):
                 raise SelfWaitError("el turno autónomo espera una aprobación propia")
+        if request.origin is TurnOrigin.USER:
+            self._open_interview_if_ready(moment)
         streak = self.store.record_turn(request.task_id, request.origin, moment)
         dynamic = self.build_dynamic_block(request)
         user_message = f"{dynamic}\n\n[TURNO]\n{request.text}"
@@ -191,7 +200,18 @@ class AssistantRuntime:
                 f"omitted_by_topk_facts={report.omitted_by_topk_facts} "
                 f"omitted_by_topk_passages={report.omitted_by_topk_passages}]"
             )
+        interview = self.store.get_onboarding_state()
+        if interview.status in {
+            OnboardingStatus.INTERVIEW_IN_PROGRESS,
+            OnboardingStatus.AWAITING_CONFIRMATION,
+        }:
+            lines.append(render_onboarding_block(interview))
         return "\n".join(lines)
+
+    def _open_interview_if_ready(self, moment: datetime) -> None:
+        state = self.store.get_onboarding_state()
+        if state.status is OnboardingStatus.INFRA_READY:
+            self.store.set_onboarding_status(OnboardingStatus.INTERVIEW_IN_PROGRESS, moment)
 
     def list_pending_cards(self, *, now: datetime | None = None) -> tuple[ApprovalCard, ...]:
         return self.store.pending_cards(now or self._clock())

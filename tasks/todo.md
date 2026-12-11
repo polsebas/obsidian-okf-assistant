@@ -627,7 +627,9 @@ El historial de M1–M6 queda como está. Estas tareas no reabren esos módulos.
 
 ## OB-T1 — Modelos, borrador y compilación
 
-Depende del núcleo del agente. No implementar junto con esta spec.
+Estado: completada.
+
+Depende del núcleo del agente.
 
 Criterios de aceptación:
 
@@ -651,6 +653,8 @@ uv run pytest tests/agent/test_onboarding_models.py
 ```
 
 ## OB-T2 — Tarjeta única, tools y skill
+
+Estado: completada.
 
 Depende de OB-T1.
 

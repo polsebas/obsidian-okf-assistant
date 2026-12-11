@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from obsidian_okf_assistant.agent.errors import InvalidStateTransitionError
 
@@ -148,6 +148,7 @@ class ApprovalCard(BaseModel):
     created_at: str
     expires_at: str
     consumed_at: str | None = None
+    operation: str = Field(default="write", exclude=True)
 
 
 class TaskRecord(BaseModel):
@@ -176,6 +177,7 @@ class MutationRecord(BaseModel):
     expected_sha256: str | None = None
     created_at: str
     updated_at: str
+    operation: str = Field(default="write", exclude=True)
 
 
 class TurnRequest(BaseModel):
