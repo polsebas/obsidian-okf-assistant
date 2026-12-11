@@ -25,6 +25,7 @@ from obsidian_okf_assistant.channels.cli.config import (
 from obsidian_okf_assistant.channels.cli.init_wizard import (
     probe_github,
     probe_ollama,
+    probe_telegram,
     run_init_wizard,
 )
 
@@ -252,6 +253,77 @@ def test_preserves_comments_quotes_and_rejects_a_broken_env(tmp_path: Path, monk
         _run(tmp_path / "otro", _answers("notes", profile="agile"))
 
 
+def test_telegram_step_writes_a_private_env_without_leaking_the_token(tmp_path: Path) -> None:
+    console = Console(record=True, no_color=True, width=120)
+    token = "123456789:AAH-telegram-secret"
+    seen: list[str] = []
+    env = tmp_path / ".env"
+    env.write_text("CUSTOM=keep\nGITHUB_BRIDGE_TOKEN=ghp_previous\n", encoding="utf-8")
+
+    def probe(value: str) -> bool:
+        seen.append(value)
+        return False
+
+    code = _run(
+        tmp_path,
+        _answers(
+            "notes",
+            telegram="s",
+            telegram_ids="42, 7",
+            telegram_probe="s",
+        ),
+        console=console,
+        secret_fn=lambda _prompt: token,
+        telegram_probe_fn=probe,
+    )
+    assert code == 0
+    assert seen == [token]
+    text = env.read_text(encoding="utf-8")
+    screen = console.export_text()
+    assert "CUSTOM=keep" in text
+    assert "GITHUB_BRIDGE_TOKEN=ghp_previous" in text
+    assert "TELEGRAM_BOT_TOKEN=" in text
+    assert token in text
+    assert "TELEGRAM_ALLOWED_USER_IDS=42,7" in text
+    assert text.count("TELEGRAM_BOT_TOKEN=") == 1
+    assert token not in screen
+    assert "TELEGRAM_BOT_TOKEN" not in screen
+    assert "uv sync --extra voice" in screen
+    assert "No se pudo verificar el bot." in screen
+    assert oct(env.stat().st_mode & 0o777) == "0o600"
+    assert list(tmp_path.glob(".env-*.tmp")) == []
+
+    again = _run(
+        tmp_path,
+        _answers("notes", telegram="s", telegram_ids="42", telegram_probe="n"),
+        console=Console(record=True, no_color=True, width=120),
+        secret_fn=lambda _prompt: token,
+        telegram_probe_fn=lambda _value: True,
+    )
+    assert again == 0
+    rewritten = env.read_text(encoding="utf-8")
+    assert rewritten.count("TELEGRAM_BOT_TOKEN=") == 1
+    assert "CUSTOM=keep" in rewritten
+    assert "GITHUB_BRIDGE_TOKEN=ghp_previous" in rewritten
+    assert oct(env.stat().st_mode & 0o777) == "0o600"
+
+    refused = Console(record=True, no_color=True, width=120)
+    assert (
+        _run(
+            tmp_path,
+            _answers("notes", telegram="s", telegram_ids="0,2"),
+            console=refused,
+            secret_fn=lambda _prompt: token,
+        )
+        == 1
+    )
+    assert token not in refused.export_text()
+    assert "TELEGRAM_BOT_TOKEN" not in refused.export_text()
+    kept = env.read_text(encoding="utf-8")
+    assert "TELEGRAM_ALLOWED_USER_IDS=42\n" in kept
+    assert "0,2" not in kept
+
+
 def test_probes_and_rejected_answers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def offline(url: str, **_kwargs: object) -> httpx.Response:
         del url
@@ -260,8 +332,11 @@ def test_probes_and_rejected_answers(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(httpx, "get", offline)
     assert probe_ollama("http://127.0.0.1:11434") == (False, ())
     assert probe_github(TOKEN, "acme/notes") is False
+    assert probe_telegram("123:ABC") is False
 
     def online(url: str, **kwargs: object) -> httpx.Response:
+        if "api.telegram.org/bot" in url and url.endswith("/getMe"):
+            return httpx.Response(200, json={"ok": True, "result": {}})
         if "api.github.com" in url:
             headers = kwargs.get("headers")
             assert isinstance(headers, dict)
@@ -281,6 +356,7 @@ def test_probes_and_rejected_answers(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert probe_ollama("http://example.test/bad-json") == (False, ())
     assert probe_ollama("http://example.test/nolist") == (True, ())
     assert probe_github(TOKEN, "acme/notes") is True
+    assert probe_telegram("123:ABC") is True
     assert _run(tmp_path, _answers("notes", models="solo-uno")) == 1
     assert not (tmp_path / ".env").exists()
     assert _run(tmp_path, _answers("ausente", obsidian="s")) == 1
@@ -306,6 +382,7 @@ def _run(
     console: Console | None = None,
     secret_fn: Callable[[str], str] | None = None,
     github_probe_fn: Callable[[str, str], bool] | None = None,
+    telegram_probe_fn: Callable[[str], bool] | None = None,
     ollama_probe_fn: Callable[[str], tuple[bool, tuple[str, ...]]] | None = None,
     reset_interview: bool = False,
     environ: dict[str, str] | None = None,
@@ -316,6 +393,7 @@ def _run(
         secret_fn=secret_fn or (lambda _prompt: ""),
         ollama_probe_fn=ollama_probe_fn or (lambda _host: (False, ())),
         github_probe_fn=github_probe_fn or (lambda _token, _repo: False),
+        telegram_probe_fn=telegram_probe_fn or (lambda _token: False),
         env_path=tmp_path / ".env",
         reset_interview=reset_interview,
         cwd=tmp_path,
@@ -332,6 +410,9 @@ def _answers(
     repo: str = "",
     authors: str = "",
     probe: str = "n",
+    telegram: str = "n",
+    telegram_ids: str = "",
+    telegram_probe: str = "n",
     models: str = "",
     profile: str = "",
     replace: str = "n",
@@ -343,7 +424,10 @@ def _answers(
         "GitHub Issues": github,
         "owner/repo": repo,
         "Autores": authors,
-        "Probar la conexión": probe,
+        "con GitHub": probe,
+        "puente de Telegram": telegram,
+        "IDs de Telegram": telegram_ids,
+        "con Telegram": telegram_probe,
         "Perfil de gobernanza": profile,
         "Reemplazar": replace,
     }

@@ -775,7 +775,7 @@ uv run pytest tests/channels/messaging/test_telegram_bridge.py
 
 ## TG-T3 — Loop y `assistant init`
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de TG-T2.
 

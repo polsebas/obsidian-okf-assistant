@@ -26,13 +26,14 @@ uv run pytest
 uv run python scripts/check_orphan_skills.py
 ```
 
-El loop y el alta en `assistant init` son TG-T3. TG-T1 y TG-T2 no tocan `__main__.py` ni `init_wizard.py`.
+El loop y el alta en `assistant init` son TG-T3.
 
-Arranque previsto en TG-T3, sin reemplazar el entry de GitHub Issues:
+Arranque, sin reemplazar el entry de GitHub Issues. Sin `--adapter`, corre Telegram solo si es el único puente configurado. Si no, corre GitHub.
 
 ```bash
-uv run python -m obsidian_okf_assistant.channels.messaging.telegram
-uv run python -m obsidian_okf_assistant.channels.messaging.telegram --once
+uv run python -m obsidian_okf_assistant.channels.messaging --adapter telegram
+uv run python -m obsidian_okf_assistant.channels.messaging --adapter telegram --once
+uv run python -m obsidian_okf_assistant.channels.messaging --adapter all --once
 ```
 
 ## Project Structure
@@ -131,3 +132,10 @@ TG-T1 y TG-T2 están completos cuando:
 - rechazar y reconciliar (`rj:` / `rc:`) no pasan por el modelo;
 - el mismo `update_id` o el mismo `callback_query.id` no se reprocesa al reabrir `SQLiteInboxStore`;
 - un `httpx.HTTPError` cuya URL trae `/bot<token>/getUpdates` no deja el token en el log.
+
+TG-T3 está completo cuando:
+
+- `--adapter telegram --once` hace una pasada y `--adapter all --once` hace una de cada puente, sobre el mismo runtime;
+- un error transitorio de Telegram reintenta con backoff de 2 a 60 segundos y el log no muestra el token ni `/bot<token>/`;
+- `SIGINT` y `SIGTERM` cortan el loop;
+- `assistant init` puede guardar el token y la allowlist en `.env`, atómico y en `0600`, sin imprimir el token.

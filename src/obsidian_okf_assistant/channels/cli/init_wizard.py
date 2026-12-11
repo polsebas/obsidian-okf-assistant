@@ -31,6 +31,7 @@ _PROFILES = frozenset({"conservative", "strict", "agile"})
 
 OllamaProbe = Callable[[str], tuple[bool, tuple[str, ...]]]
 GitHubProbe = Callable[[str, str], bool]
+TelegramProbe = Callable[[str], bool]
 
 
 def probe_ollama(host: str) -> tuple[bool, tuple[str, ...]]:
@@ -73,6 +74,25 @@ def probe_github(token: str, repo: str) -> bool:
     return response.status_code == 200
 
 
+def probe_telegram(token: str) -> bool:
+    """Comprueba ``getMe``. El token no vuelve en el resultado."""
+    try:
+        response = httpx.get(
+            f"https://api.telegram.org/bot{token}/getMe",
+            timeout=3.0,
+            headers={"User-Agent": "obsidian-okf-assistant"},
+        )
+    except httpx.HTTPError:
+        return False
+    if response.status_code != 200:
+        return False
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and payload.get("ok") is True
+
+
 def run_init_wizard(
     *,
     console: Console,
@@ -81,6 +101,7 @@ def run_init_wizard(
     ollama_probe_fn: OllamaProbe,
     github_probe_fn: GitHubProbe,
     env_path: Path,
+    telegram_probe_fn: TelegramProbe | None = None,
     reset_interview: bool = False,
     cwd: Path | None = None,
     environ: Mapping[str, str] | None = None,
@@ -158,6 +179,22 @@ def run_init_wizard(
         if "GITHUB_POLL_INTERVAL_SECONDS" not in current:
             updates["GITHUB_POLL_INTERVAL_SECONDS"] = "45"
 
+    if _yes(input_fn("¿Activar el puente de Telegram? [S/n]: "), default=True):
+        token = secret_fn("Token del bot de Telegram (no se muestra): ").strip()
+        if token == "":
+            console.print("Falta el token de Telegram. No se escribió .env.")
+            return 1
+        raw_ids = input_fn("IDs de Telegram, separados por coma: ").strip()
+        normalized = _telegram_user_ids(raw_ids)
+        if normalized is None:
+            console.print("Los IDs tienen que ser enteros positivos. No se guardó el token.")
+            return 1
+        checker = telegram_probe_fn or probe_telegram
+        if _yes(input_fn("¿Probar la conexión con Telegram? [s/N]: ")) and not checker(token):
+            console.print("No se pudo verificar el bot.")
+        updates["TELEGRAM_BOT_TOKEN"] = token
+        updates["TELEGRAM_ALLOWED_USER_IDS"] = normalized
+
     profile = input_fn("Perfil de gobernanza [conservative/strict/agile]: ").strip().casefold()
     if profile == "":
         profile = "conservative"
@@ -175,6 +212,9 @@ def run_init_wizard(
     _atomic_write(env_path, _merge_env(existing_text, updates).encode("utf-8"), 0o600)
     if "GITHUB_BRIDGE_TOKEN" in updates:
         console.print("Token guardado en .env. No queda en esta salida.")
+    if "TELEGRAM_BOT_TOKEN" in updates:
+        console.print("Telegram guardado en .env. El token no queda en esta salida.")
+        console.print("Para notas de voz locales: uv sync --extra voice.")
     try:
         report = _smoke(vault, assistant)
     except (OSError, CLIConfigError, MemoryError) as exc:
@@ -240,8 +280,23 @@ def _authors(raw: str) -> bool:
     return any(part.strip() for part in raw.split(","))
 
 
-def _yes(value: str) -> bool:
-    return value.strip().casefold() in {"s", "si", "sí", "y", "yes"}
+def _telegram_user_ids(raw: str) -> str | None:
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    if not parts:
+        return None
+    numbers: list[str] = []
+    for part in parts:
+        if not part.isascii() or not part.isdigit() or int(part) <= 0:
+            return None
+        numbers.append(str(int(part)))
+    return ",".join(numbers)
+
+
+def _yes(value: str, *, default: bool = False) -> bool:
+    cleaned = value.strip().casefold()
+    if cleaned == "":
+        return default
+    return cleaned in {"s", "si", "sí", "y", "yes"}
 
 
 def _governance_yaml(profile: str) -> str:

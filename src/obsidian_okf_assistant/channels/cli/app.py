@@ -27,6 +27,7 @@ from obsidian_okf_assistant.channels.cli.config import CLIConfigError, CLISettin
 from obsidian_okf_assistant.channels.cli.init_wizard import (
     probe_github,
     probe_ollama,
+    probe_telegram,
     run_init_wizard,
 )
 from obsidian_okf_assistant.channels.cli.render import (
@@ -172,6 +173,7 @@ def _init_command(
         secret_fn=getpass.getpass,
         ollama_probe_fn=probe_ollama,
         github_probe_fn=probe_github,
+        telegram_probe_fn=probe_telegram,
         env_path=env_path,
         reset_interview=bool(args.reset_interview),
         cwd=cwd,

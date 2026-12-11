@@ -155,6 +155,7 @@ def _answers(vault: str) -> object:
         "Obsidian": "n",
         "Ruta del vault": vault,
         "GitHub Issues": "n",
+        "puente de Telegram": "n",
         "Perfil de gobernanza": "",
     }
 
