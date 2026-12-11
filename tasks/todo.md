@@ -714,7 +714,7 @@ El historial de M1–M6 y de Onboarding queda como está. Estas tareas no reabre
 
 ## TG-T1 — Extra `voice`, settings, formato y transcripción
 
-Estado: pendiente.
+Estado: completada.
 
 Depende del puente de GitHub Issues.
 
@@ -747,7 +747,7 @@ uv run pytest tests/channels/messaging/test_voice.py
 
 ## TG-T2 — `TelegramBridge`
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de TG-T1.
 

@@ -20,6 +20,9 @@ dependencies = [
     "httpx>=0.27",
 ]
 
+[project.optional-dependencies]
+voice = ["faster-whisper>=1.1"]
+
 [project.scripts]
 assistant = "obsidian_okf_assistant.channels.cli:main"
 
@@ -58,6 +61,8 @@ module = [
     "agno.*",
     "ollama",
     "ollama.*",
+    "faster_whisper",
+    "faster_whisper.*",
 ]
 ignore_missing_imports = true
 
