@@ -24,6 +24,12 @@ Cargá esta skill cuando el bloque dinámico trae `[ONBOARDING_STATE: ...]`.
 5. `style`: tono, idioma y cuánto detalle quiere.
 6. `governance`: quién aprueba y qué restricción no se negocia. Los secretos no van al modelo.
 
+## Bloque goals
+
+Una meta operativa alcanza. «Tener mi lista de pendientes y recordatorios al día para aprovechar huecos libres» cierra el bloque. No pidas un horizonte trimestral ni repreguntes si eso ya está dicho.
+
+Si pide cero invasión, dejá `tone: direct` y la proactividad en `reactive`. No ofrezcas recordatorios ni seguimientos que no pidió.
+
 ## Cómo extraer
 
 - Si en una respuesta aparecen datos de otro bloque, guardalos en el mismo `save_onboarding_progress`. No obligues a repetirlos cuando llegue ese bloque.

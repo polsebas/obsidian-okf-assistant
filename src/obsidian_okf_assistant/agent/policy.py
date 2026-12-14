@@ -10,7 +10,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from obsidian_okf_assistant.agent.errors import PolicyDeniedError
+from obsidian_okf_assistant.agent.errors import AgentError, PolicyDeniedError
 from obsidian_okf_assistant.agent.models import ApprovalCard, RiskClass
 from obsidian_okf_assistant.agent.onboarding import (
     OnboardingCommitBundle,
@@ -22,6 +22,11 @@ from obsidian_okf_assistant.agent.onboarding import (
 )
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
+from obsidian_okf_assistant.agent.tasks_reminders import (
+    ReminderRecord,
+    TaskReminderService,
+    UserTaskRecord,
+)
 from obsidian_okf_assistant.memory.engine import MemoryEngine
 from obsidian_okf_assistant.memory.models import (
     MemoryQuery,
@@ -47,6 +52,10 @@ _LOW = frozenset(
     }
 )
 _MUTATING = frozenset({"create_inbox_note", "propose_write", "propose_delete"})
+_TASK_READ = frozenset({"list_tasks", "list_reminders"})
+_TASK_WRITE = frozenset(
+    {"add_task", "complete_task", "schedule_reminder", "cancel_reminder"}
+)
 
 
 class PolicyEffect(StrEnum):
@@ -151,6 +160,51 @@ class ProposeOnboardingCommitPayload(BaseModel):
     summary: str
 
 
+class AddTaskPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    title: str
+    scope: str = "personal"
+    notes: str = ""
+    actor: str = "user"
+
+
+class ListTasksPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope: str | None = None
+
+
+class CompleteTaskPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    task_id: str
+
+
+class ScheduleReminderPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    message: str
+    due_at: str
+    scope: str = "personal"
+    timezone: str | None = None
+    target_channel: str | None = None
+    target_chat_id: str | None = None
+    actor: str = "user"
+
+
+class ListRemindersPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope: str | None = None
+
+
+class CancelReminderPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    reminder_id: str
+
+
 _SCHEMAS: dict[str, type[BaseModel]] = {
     "read_note": ReadNotePayload,
     "search_memory": SearchMemoryPayload,
@@ -164,6 +218,12 @@ _SCHEMAS: dict[str, type[BaseModel]] = {
     "propose_delete": ProposeDeletePayload,
     "save_onboarding_progress": SaveOnboardingProgressPayload,
     "propose_onboarding_commit": ProposeOnboardingCommitPayload,
+    "add_task": AddTaskPayload,
+    "list_tasks": ListTasksPayload,
+    "complete_task": CompleteTaskPayload,
+    "schedule_reminder": ScheduleReminderPayload,
+    "list_reminders": ListRemindersPayload,
+    "cancel_reminder": CancelReminderPayload,
 }
 
 
@@ -200,8 +260,14 @@ class PolicyEngine:
                 raise PolicyDeniedError(
                     f"{source_path} tiene una mutación en {blocking[0].status.value}"
                 )
-        if tool_name in _LOW:
+        if tool_name in _LOW or tool_name in _TASK_READ:
             return PolicyDecision(tool_name=tool_name, risk=RiskClass.LOW, effect=PolicyEffect.EXECUTE)
+        if tool_name in _TASK_WRITE:
+            return PolicyDecision(
+                tool_name=tool_name,
+                risk=RiskClass.MEDIUM,
+                effect=PolicyEffect.EXECUTE,
+            )
         if tool_name == "create_inbox_note":
             return self._inbox(payload)
         if tool_name in {"propose_write", "propose_delete", "propose_onboarding_commit"}:
@@ -237,6 +303,7 @@ class ToolGateway:
         skills: SkillsLoader,
         approvals: ApprovalPreparer,
         onboarding: OnboardingService | None = None,
+        tasks: TaskReminderService | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.policy = policy
@@ -246,6 +313,7 @@ class ToolGateway:
         self.approvals = approvals
         self.onboarding = onboarding or OnboardingService(policy.store)
         self._clock = clock or (lambda: datetime.now(UTC))
+        self.tasks = tasks or TaskReminderService(policy.store, clock_fn=self._clock)
 
     def invoke(self, name: str, payload: Mapping[str, object]) -> str:
         schema = _SCHEMAS.get(name)
@@ -312,6 +380,8 @@ class ToolGateway:
                 )
             )
             return stored.fact_id
+        if decision.tool_name in _TASK_READ or decision.tool_name in _TASK_WRITE:
+            return self._run_task(payload)
         if isinstance(payload, CreateInboxNotePayload):
             ensure_agent_frontmatter(self.vault, payload.source_path, payload.content)
             request = WriteRequest(
@@ -323,6 +393,42 @@ class ToolGateway:
             self.memory.sync_vault()
             return f"created {request.source_path}"
         raise PolicyDeniedError(f"efecto no permitido para {decision.tool_name}")
+
+    def _run_task(self, payload: BaseModel) -> str:
+        try:
+            if isinstance(payload, AddTaskPayload):
+                created = self.tasks.add_task(
+                    payload.title,
+                    payload.scope,
+                    payload.notes,
+                    actor=payload.actor,
+                )
+                return f"pending {created.id} {created.scope}: {created.title}"
+            if isinstance(payload, ListTasksPayload):
+                return _task_lines(self.tasks.list_tasks(payload.scope))
+            if isinstance(payload, CompleteTaskPayload):
+                finished = self.tasks.complete_task(payload.task_id)
+                return f"done {finished.id}"
+            if isinstance(payload, ScheduleReminderPayload):
+                channel, chat = _delivery_target(payload)
+                scheduled = self.tasks.schedule_reminder(
+                    payload.message,
+                    payload.due_at,
+                    target_channel=channel,
+                    target_chat_id=chat,
+                    scope=payload.scope,
+                    timezone=payload.timezone,
+                    actor=payload.actor,
+                )
+                return f"scheduled {scheduled.id} {scheduled.due_at}"
+            if isinstance(payload, ListRemindersPayload):
+                return _reminder_lines(self.tasks.list_reminders(payload.scope))
+            if isinstance(payload, CancelReminderPayload):
+                cancelled = self.tasks.cancel_reminder(payload.reminder_id)
+                return f"cancelled {cancelled.id}"
+        except AgentError as exc:
+            raise PolicyDeniedError(str(exc)) from exc
+        raise PolicyDeniedError(f"efecto no permitido para {type(payload).__name__}")
 
     def _save_onboarding(self, payload: SaveOnboardingProgressPayload) -> str:
         try:
@@ -356,6 +462,42 @@ class ToolGateway:
             text=text,
             created_at=self._clock(),
         )
+
+
+def _delivery_target(payload: ScheduleReminderPayload) -> tuple[str, str]:
+    from obsidian_okf_assistant.agent.tools import turn_channel
+
+    channel = payload.target_channel
+    chat = payload.target_chat_id
+    fallback_channel, fallback_chat = turn_channel()
+    if channel is None or channel.strip() == "":
+        channel = fallback_channel
+    if chat is None or chat.strip() == "":
+        chat = fallback_chat
+    if channel is None or chat is None or channel.strip() == "" or chat.strip() == "":
+        raise PolicyDeniedError("falta el canal para el recordatorio")
+    return channel.strip(), chat.strip()
+
+
+def _task_lines(records: tuple[UserTaskRecord, ...]) -> str:
+    if not records:
+        return "ninguna"
+    lines: list[str] = []
+    for item in records:
+        lines.append(f"{item.id} [{item.status.value}] {item.scope}: {item.title}")
+    return "\n".join(lines)
+
+
+def _reminder_lines(records: tuple[ReminderRecord, ...]) -> str:
+    if not records:
+        return "ninguna"
+    lines: list[str] = []
+    for item in records:
+        lines.append(
+            f"{item.id} [{item.status.value}] {item.due_at} {item.timezone} "
+            f"{item.target_channel}:{item.target_chat_id}: {item.message}"
+        )
+    return "\n".join(lines)
 
 
 def ensure_agent_frontmatter(vault: VaultRepository, source_path: str, content: str) -> None:

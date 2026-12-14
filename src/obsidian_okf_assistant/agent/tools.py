@@ -29,6 +29,10 @@ _OBSERVATIONS: ContextVar[list[dict[str, str]] | None] = ContextVar(
     default=None,
 )
 _TURN_TASK: ContextVar[str | None] = ContextVar("okf_turn_task", default=None)
+_TURN_CHANNEL: ContextVar[tuple[str, str] | None] = ContextVar(
+    "okf_turn_channel",
+    default=None,
+)
 _RECOVERABLE = (
     PolicyDeniedError,
     VaultPathError,
@@ -47,6 +51,27 @@ def start_turn_task(task_id: str) -> Token[str | None]:
 
 def finish_turn_task(token: Token[str | None]) -> None:
     _TURN_TASK.reset(token)
+
+
+def start_turn_channel(
+    channel: str | None,
+    chat_id: str | None,
+) -> Token[tuple[str, str] | None]:
+    """Recuerda dónde entregar un recordatorio pedido en este turno."""
+    if channel is None or channel.strip() == "":
+        return _TURN_CHANNEL.set(None)
+    return _TURN_CHANNEL.set((channel.strip(), (chat_id or "").strip()))
+
+
+def finish_turn_channel(token: Token[tuple[str, str] | None]) -> None:
+    _TURN_CHANNEL.reset(token)
+
+
+def turn_channel() -> tuple[str | None, str | None]:
+    current = _TURN_CHANNEL.get()
+    if current is None:
+        return None, None
+    return current
 
 
 def start_tool_observations() -> Token[list[dict[str, str]] | None]:
@@ -154,6 +179,58 @@ def build_agent_tools(gateway: ToolGateway) -> list[Callable[..., str]]:
             {"task_id": _active_task(task_id), "summary": summary},
         )
 
+    def add_task(title: str, scope: str = "personal", notes: str = "") -> str:
+        """Anota un pendiente operativo. No escribe el vault."""
+        return _call(
+            gateway,
+            "add_task",
+            {"title": title, "scope": scope, "notes": notes},
+        )
+
+    def list_tasks(scope: str | None = None) -> str:
+        """Lista pendientes. Sin scope, devuelve todos."""
+        payload: dict[str, object] = {}
+        if scope is not None:
+            payload["scope"] = scope
+        return _call(gateway, "list_tasks", payload)
+
+    def complete_task(task_id: str) -> str:
+        """Marca un pendiente como hecho."""
+        return _call(gateway, "complete_task", {"task_id": task_id})
+
+    def schedule_reminder(
+        message: str,
+        due_at: str,
+        scope: str = "personal",
+        timezone: str | None = None,
+        target_channel: str | None = None,
+        target_chat_id: str | None = None,
+    ) -> str:
+        """Programa un aviso solo si la persona lo pidió."""
+        payload: dict[str, object] = {
+            "message": message,
+            "due_at": due_at,
+            "scope": scope,
+        }
+        if timezone is not None:
+            payload["timezone"] = timezone
+        if target_channel is not None:
+            payload["target_channel"] = target_channel
+        if target_chat_id is not None:
+            payload["target_chat_id"] = target_chat_id
+        return _call(gateway, "schedule_reminder", payload)
+
+    def list_reminders(scope: str | None = None) -> str:
+        """Lista recordatorios. Sin scope, devuelve todos."""
+        payload: dict[str, object] = {}
+        if scope is not None:
+            payload["scope"] = scope
+        return _call(gateway, "list_reminders", payload)
+
+    def cancel_reminder(reminder_id: str) -> str:
+        """Cancela un recordatorio que todavía no se envió."""
+        return _call(gateway, "cancel_reminder", {"reminder_id": reminder_id})
+
     return [
         read_note,
         search_memory,
@@ -167,6 +244,12 @@ def build_agent_tools(gateway: ToolGateway) -> list[Callable[..., str]]:
         propose_delete,
         save_onboarding_progress,
         propose_onboarding_commit,
+        add_task,
+        list_tasks,
+        complete_task,
+        schedule_reminder,
+        list_reminders,
+        cancel_reminder,
     ]
 
 

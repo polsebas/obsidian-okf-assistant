@@ -189,6 +189,8 @@ class TurnRequest(BaseModel):
     origin: TurnOrigin
     text: str
     scopes: tuple[str, ...] | None = None
+    target_channel: str | None = None
+    target_chat_id: str | None = None
 
 
 class TurnResult(BaseModel):

@@ -24,6 +24,7 @@ from obsidian_okf_assistant.agent.models import (
 
 if TYPE_CHECKING:
     from obsidian_okf_assistant.agent.onboarding import OnboardingState, OnboardingStatus
+    from obsidian_okf_assistant.agent.tasks_reminders import ReminderRecord, UserTaskRecord
 
 _T = TypeVar("_T")
 _SCHEMA = """
@@ -73,6 +74,32 @@ CREATE TABLE IF NOT EXISTS onboarding_state (
     state_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS user_tasks (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    status TEXT NOT NULL,
+    notes TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    completed_at TEXT,
+    actor TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reminders (
+    id TEXT PRIMARY KEY,
+    message TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    due_at TEXT NOT NULL,
+    timezone TEXT NOT NULL,
+    target_channel TEXT NOT NULL,
+    target_chat_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    attempts INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    fired_at TEXT,
+    actor TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reminders_due
+    ON reminders (target_channel, status, due_at);
 """
 
 
@@ -519,6 +546,271 @@ class SQLiteRuntimeStore:
             return card
         return card.model_copy(update={"operation": operation})
 
+    def insert_user_task(
+        self,
+        *,
+        task_id: str,
+        title: str,
+        scope: str,
+        notes: str,
+        created_at: datetime,
+        actor: str,
+    ) -> UserTaskRecord:
+        from obsidian_okf_assistant.agent.tasks_reminders import UserTaskRecord, UserTaskStatus
+
+        record = UserTaskRecord(
+            id=task_id,
+            title=title,
+            scope=scope,
+            status=UserTaskStatus.PENDING,
+            notes=notes,
+            created_at=_stamp(created_at),
+            completed_at=None,
+            actor=actor,
+        )
+
+        def write() -> None:
+            self._conn.execute(
+                """
+                INSERT INTO user_tasks (
+                    id, title, scope, status, notes, created_at, completed_at, actor
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+                """,
+                (
+                    record.id,
+                    record.title,
+                    record.scope,
+                    record.status.value,
+                    record.notes,
+                    record.created_at,
+                    record.actor,
+                ),
+            )
+
+        self._persist(write)
+        return record
+
+    def list_user_tasks(self, scope: str | None = None) -> tuple[UserTaskRecord, ...]:
+        from obsidian_okf_assistant.agent.tasks_reminders import user_task_from_row
+
+        if scope is None:
+            rows = self._conn.execute(
+                """
+                SELECT id, title, scope, status, notes, created_at, completed_at, actor
+                FROM user_tasks ORDER BY created_at, id
+                """
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT id, title, scope, status, notes, created_at, completed_at, actor
+                FROM user_tasks WHERE scope = ? ORDER BY created_at, id
+                """,
+                (scope,),
+            ).fetchall()
+        return tuple(user_task_from_row(tuple(row)) for row in rows)
+
+    def complete_user_task(self, task_id: str, completed_at: datetime) -> UserTaskRecord:
+        from obsidian_okf_assistant.agent.tasks_reminders import UserTaskStatus, user_task_from_row
+
+        stamp = _stamp(completed_at)
+
+        def write() -> UserTaskRecord:
+            row = self._user_task_row(task_id)
+            if str(row[3]) != UserTaskStatus.PENDING.value:
+                raise AgentError(f"la tarea {task_id} no está pendiente")
+            self._conn.execute(
+                """
+                UPDATE user_tasks SET status = ?, completed_at = ? WHERE id = ?
+                """,
+                (UserTaskStatus.DONE.value, stamp, task_id),
+            )
+            updated = self._user_task_row(task_id)
+            return user_task_from_row(updated)
+
+        return self._persist(write)
+
+    def insert_reminder(
+        self,
+        *,
+        reminder_id: str,
+        message: str,
+        scope: str,
+        due_at: datetime,
+        timezone: str,
+        target_channel: str,
+        target_chat_id: str,
+        created_at: datetime,
+        actor: str,
+    ) -> ReminderRecord:
+        from obsidian_okf_assistant.agent.tasks_reminders import ReminderRecord, ReminderStatus
+
+        record = ReminderRecord(
+            id=reminder_id,
+            message=message,
+            scope=scope,
+            due_at=_stamp(due_at),
+            timezone=timezone,
+            target_channel=target_channel,
+            target_chat_id=target_chat_id,
+            status=ReminderStatus.SCHEDULED,
+            attempts=0,
+            created_at=_stamp(created_at),
+            fired_at=None,
+            actor=actor,
+        )
+
+        def write() -> None:
+            self._conn.execute(
+                """
+                INSERT INTO reminders (
+                    id, message, scope, due_at, timezone, target_channel, target_chat_id,
+                    status, attempts, created_at, fired_at, actor
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?)
+                """,
+                (
+                    record.id,
+                    record.message,
+                    record.scope,
+                    record.due_at,
+                    record.timezone,
+                    record.target_channel,
+                    record.target_chat_id,
+                    record.status.value,
+                    record.created_at,
+                    record.actor,
+                ),
+            )
+
+        self._persist(write)
+        return record
+
+    def list_reminders(self, scope: str | None = None) -> tuple[ReminderRecord, ...]:
+        from obsidian_okf_assistant.agent.tasks_reminders import reminder_from_row
+
+        if scope is None:
+            rows = self._conn.execute(
+                f"SELECT {_REMINDER_COLUMNS} FROM reminders ORDER BY due_at, id"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                f"SELECT {_REMINDER_COLUMNS} FROM reminders WHERE scope = ? ORDER BY due_at, id",
+                (scope,),
+            ).fetchall()
+        return tuple(reminder_from_row(tuple(row)) for row in rows)
+
+    def cancel_reminder(self, reminder_id: str) -> ReminderRecord:
+        from obsidian_okf_assistant.agent.tasks_reminders import ReminderStatus, reminder_from_row
+
+        def write() -> ReminderRecord:
+            row = self._reminder_row(reminder_id)
+            if str(row[7]) != ReminderStatus.SCHEDULED.value:
+                raise AgentError(f"el recordatorio {reminder_id} no está programado")
+            self._conn.execute(
+                "UPDATE reminders SET status = ? WHERE id = ?",
+                (ReminderStatus.CANCELLED.value, reminder_id),
+            )
+            return reminder_from_row(self._reminder_row(reminder_id))
+
+        return self._persist(write)
+
+    def claim_due_reminders(
+        self,
+        now_utc: datetime,
+        *,
+        target_channel: str = "telegram",
+        max_catchup_hours: int = 24,
+    ) -> tuple[ReminderRecord, ...]:
+        from obsidian_okf_assistant.agent.tasks_reminders import ReminderStatus, reminder_from_row
+
+        moment = _as_utc(now_utc)
+        cutoff = _stamp(moment - timedelta(hours=max_catchup_hours))
+        now_stamp = _stamp(moment)
+
+        def write() -> tuple[ReminderRecord, ...]:
+            self._conn.execute(
+                """
+                UPDATE reminders SET status = ?
+                WHERE status = ? AND target_channel = ? AND due_at <= ?
+                """,
+                (
+                    ReminderStatus.EXPIRED.value,
+                    ReminderStatus.SCHEDULED.value,
+                    target_channel,
+                    cutoff,
+                ),
+            )
+            rows = self._conn.execute(
+                f"""
+                SELECT {_REMINDER_COLUMNS} FROM reminders
+                WHERE status = ? AND target_channel = ? AND due_at <= ? AND attempts < 3
+                ORDER BY due_at, id
+                """,
+                (ReminderStatus.SCHEDULED.value, target_channel, now_stamp),
+            ).fetchall()
+            return tuple(reminder_from_row(tuple(row)) for row in rows)
+
+        return self._persist(write)
+
+    def mark_reminder_fired(self, reminder_id: str, fired_at: datetime) -> ReminderRecord:
+        from obsidian_okf_assistant.agent.tasks_reminders import ReminderStatus, reminder_from_row
+
+        stamp = _stamp(fired_at)
+
+        def write() -> ReminderRecord:
+            row = self._reminder_row(reminder_id)
+            if str(row[7]) != ReminderStatus.SCHEDULED.value:
+                raise AgentError(f"el recordatorio {reminder_id} no está programado")
+            self._conn.execute(
+                "UPDATE reminders SET status = ?, fired_at = ? WHERE id = ?",
+                (ReminderStatus.FIRED.value, stamp, reminder_id),
+            )
+            return reminder_from_row(self._reminder_row(reminder_id))
+
+        return self._persist(write)
+
+    def record_reminder_delivery_failure(
+        self,
+        reminder_id: str,
+        max_attempts: int = 3,
+    ) -> ReminderRecord:
+        from obsidian_okf_assistant.agent.tasks_reminders import ReminderStatus, reminder_from_row
+
+        def write() -> ReminderRecord:
+            row = self._reminder_row(reminder_id)
+            if str(row[7]) != ReminderStatus.SCHEDULED.value:
+                raise AgentError(f"el recordatorio {reminder_id} no está programado")
+            attempts = int(str(row[8])) + 1
+            status = ReminderStatus.FAILED if attempts >= max_attempts else ReminderStatus.SCHEDULED
+            self._conn.execute(
+                "UPDATE reminders SET attempts = ?, status = ? WHERE id = ?",
+                (attempts, status.value, reminder_id),
+            )
+            return reminder_from_row(self._reminder_row(reminder_id))
+
+        return self._persist(write)
+
+    def _user_task_row(self, task_id: str) -> tuple[object, ...]:
+        row = self._conn.execute(
+            """
+            SELECT id, title, scope, status, notes, created_at, completed_at, actor
+            FROM user_tasks WHERE id = ?
+            """,
+            (task_id,),
+        ).fetchone()
+        if row is None:
+            raise AgentError(f"no existe la tarea {task_id}")
+        return tuple(row)
+
+    def _reminder_row(self, reminder_id: str) -> tuple[object, ...]:
+        row = self._conn.execute(
+            f"SELECT {_REMINDER_COLUMNS} FROM reminders WHERE id = ?",
+            (reminder_id,),
+        ).fetchone()
+        if row is None:
+            raise AgentError(f"no existe el recordatorio {reminder_id}")
+        return tuple(row)
+
     def _ensure_mutation_payload_columns(self) -> None:
         columns = {str(row[1]) for row in self._conn.execute("PRAGMA table_info(mutations)")}
         if "kind" not in columns:
@@ -603,6 +895,12 @@ def _card_from_row(row: tuple[object, ...]) -> ApprovalCard:
         expires_at=str(row[5]),
         consumed_at=consumed,
     )
+
+
+_REMINDER_COLUMNS = (
+    "id, message, scope, due_at, timezone, target_channel, target_chat_id, "
+    "status, attempts, created_at, fired_at, actor"
+)
 
 
 def _stamp(value: datetime) -> str:

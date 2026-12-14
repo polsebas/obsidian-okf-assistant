@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agno.agent import Agent
 
@@ -32,11 +34,14 @@ from obsidian_okf_assistant.agent.onboarding import (
 from obsidian_okf_assistant.agent.policy import PolicyEngine, ToolGateway
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
+from obsidian_okf_assistant.agent.tasks_reminders import TaskReminderService
 from obsidian_okf_assistant.agent.tools import (
     build_agent_tools,
     finish_tool_observations,
+    finish_turn_channel,
     finish_turn_task,
     start_tool_observations,
+    start_turn_channel,
     start_turn_task,
 )
 from obsidian_okf_assistant.memory.engine import MemoryEngine
@@ -51,7 +56,11 @@ _CONSTITUTION = (
 _TOOL_RULES = (
     "Herramientas: read_note, search_memory, expand_evidence, audit_unlinked, "
     "load_skill, load_skill_resource, record_semantic_fact, create_inbox_note, "
-    "propose_write, propose_delete, save_onboarding_progress, propose_onboarding_commit. "
+    "propose_write, propose_delete, save_onboarding_progress, propose_onboarding_commit, "
+    "add_task, list_tasks, complete_task, schedule_reminder, list_reminders, cancel_reminder. "
+    "add_task guarda un pendiente por scope y no escribe el vault. "
+    "schedule_reminder solo si la persona pidió un aviso, usando el canal del bloque dinámico. "
+    "No ofrezcas recordatorios por tu cuenta. "
     "Para crear una nota nueva rápida en Inbox/: "
     'create_inbox_note(source_path="Inbox/<slug>.md", content="...") '
     "con frontmatter mínimo (type: note). "
@@ -86,6 +95,8 @@ class AssistantRuntime:
         model: object | None = None,
         session_id: str = "assistant",
         clock: Callable[[], datetime] | None = None,
+        clock_fn: Callable[[], datetime] | None = None,
+        timezone_name: str | None = None,
     ) -> None:
         self.vault = vault
         self.memory = memory
@@ -93,9 +104,15 @@ class AssistantRuntime:
         self.skills = skills
         self.config = config or RuntimeConfig()
         self.session_id = session_id
-        self._clock = clock or (lambda: datetime.now(UTC))
+        self._clock = clock_fn or clock or (lambda: datetime.now(UTC))
+        self.timezone_name = resolve_timezone_name(timezone_name)
         self.policy = PolicyEngine(store, vault)
         self.onboarding = OnboardingService(store)
+        self.tasks = TaskReminderService(
+            store,
+            clock_fn=self._clock,
+            default_timezone=self.timezone_name,
+        )
         self.approvals = ApprovalService(
             policy=self.policy,
             store=store,
@@ -111,6 +128,7 @@ class AssistantRuntime:
             skills=skills,
             approvals=self.approvals,
             onboarding=self.onboarding,
+            tasks=self.tasks,
             clock=self._clock,
         )
         self.tools = build_agent_tools(self.gateway)
@@ -154,6 +172,7 @@ class AssistantRuntime:
             raise AgentError("el runtime no tiene modelo")
         before = {card.command_id for card in self.list_pending_cards()}
         task_token = start_turn_task(request.task_id)
+        channel_token = start_turn_channel(request.target_channel, request.target_chat_id)
         token = start_tool_observations()
         try:
             output = self.agent.run(user_message, session_id=self.session_id)
@@ -164,6 +183,7 @@ class AssistantRuntime:
             finish_tool_observations(token)
             raise
         finally:
+            finish_turn_channel(channel_token)
             finish_turn_task(task_token)
         if reply.strip() == "":
             reply = self._spoken_reply(request.task_id, fresh, notes)
@@ -181,7 +201,10 @@ class AssistantRuntime:
     def build_dynamic_block(self, request: TurnRequest) -> str:
         """Memoria, restricciones vigentes y poda. Cambia de turno a turno."""
         found = self.memory.query(MemoryQuery(text=request.text, scopes=request.scopes))
-        lines = ["[MEMORY]"]
+        lines = [render_current_time(self._clock(), self.timezone_name), "[MEMORY]"]
+        if request.target_channel:
+            chat = request.target_chat_id or ""
+            lines.append(f"[CHANNEL: target_channel={request.target_channel} target_chat_id={chat}]")
         lines.extend(item.text for item in found.facts)
         lines.extend(item.text for item in found.passages)
         lines.append("[active_operational_constraints]")
@@ -298,6 +321,40 @@ class AssistantRuntime:
             )
         self.store.append_session_message(self.session_id, "user", user_message, moment)
         self.store.append_session_message(self.session_id, "assistant", reply, moment)
+
+
+def resolve_timezone_name(explicit: str | None) -> str:
+    """Zona pedida, si no ``ASSISTANT_TIMEZONE``, si no la local, si no UTC."""
+    if explicit is not None and explicit.strip() != "":
+        return _valid_zone(explicit.strip())
+    env = os.environ.get("ASSISTANT_TIMEZONE", "").strip()
+    if env:
+        return _valid_zone(env)
+    local = datetime.now().astimezone().tzinfo
+    key = getattr(local, "key", None)
+    if isinstance(key, str) and key != "":
+        try:
+            ZoneInfo(key)
+        except ZoneInfoNotFoundError:
+            return "UTC"
+        return key
+    return "UTC"
+
+
+def render_current_time(moment: datetime, timezone_name: str) -> str:
+    """Línea del bloque dinámico. No entra al prefijo estático."""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    local = moment.astimezone(ZoneInfo(timezone_name))
+    return f"[CURRENT_TIME: {local.isoformat(timespec='seconds')} ({timezone_name})]"
+
+
+def _valid_zone(name: str) -> str:
+    try:
+        ZoneInfo(name)
+    except ZoneInfoNotFoundError as exc:
+        raise AgentError(f"zona horaria desconocida: {name}") from exc
+    return name
 
 
 def _static_prefix(skills: SkillsLoader) -> str:

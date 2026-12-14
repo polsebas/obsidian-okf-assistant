@@ -806,7 +806,7 @@ El historial de M1–M6, Onboarding y Telegram queda como está. Estas tareas no
 
 ## TR-T1 — Tablas y servicio
 
-Estado: pendiente.
+Estado: completada.
 
 Depende del runtime SQLite.
 
@@ -832,7 +832,7 @@ uv run pytest tests/agent/test_tasks_and_reminders.py
 
 ## TR-T2 — Tools, reloj y skills
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de TR-T1.
 
