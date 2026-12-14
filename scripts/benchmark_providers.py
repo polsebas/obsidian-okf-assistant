@@ -21,7 +21,10 @@ _PROMPT = (
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Benchmark A/B de proveedores locales.")
     parser.add_argument("--vault", default="dev-vault")
-    parser.add_argument("--lemonade-url", default="")
+    parser.add_argument("--ollama-url", default=None)
+    parser.add_argument("--lemonade-url", default=None)
+    parser.add_argument("--ollama-model", default=None)
+    parser.add_argument("--lemonade-model", default=None)
     args = parser.parse_args(argv)
     root = Path.cwd()
     vault = Path(args.vault)
@@ -35,19 +38,26 @@ def main(argv: list[str] | None = None) -> int:
     except CLIConfigError as exc:
         print(str(exc))
         return 1
-    lemonade_url = args.lemonade_url.strip() or _lemonade_url(base)
+    ollama_url = _flag(args.ollama_url) or base.ollama_host
+    lemonade_url = _flag(args.lemonade_url) or _lemonade_url(base)
+    ollama_model = _flag(args.ollama_model) or base.primary_model
+    lemonade_model = _flag(args.lemonade_model) or base.primary_model
     profiles = (
-        ("ollama", base.ollama_host, None, base.primary_model),
-        ("lemonade", lemonade_url, "not-provided", base.primary_model),
+        ("ollama", ollama_url, None, ollama_model),
+        ("lemonade", lemonade_url, "not-provided", lemonade_model),
     )
     rows: list[tuple[str, ...]] = []
     for provider, url, api_key, model_id in profiles:
         if provider != "ollama" and not url:
-            rows.append((provider, model_id, "-", "0", "0", "no: falta LLM_BASE_URL"))
+            rows.append((provider, model_id, "-", "0", "0", "error"))
             continue
         rows.append(_run_profile(vault, root, provider, url, api_key, model_id))
     _print_table(rows)
     return 0
+
+
+def _flag(value: str | None) -> str:
+    return value.strip() if isinstance(value, str) else ""
 
 
 def _lemonade_url(settings: CLISettings) -> str:
@@ -83,20 +93,23 @@ def _run_profile(
             settings = CLISettings.load(cwd=root, base=environ)
             settings.validate_paths()
             runtime = build_runtime(settings, argparse.Namespace(session_id=f"bench-{provider}"))
-            tools = {"n": 0}
+            observed = {"tools": 0, "text": "", "failed": False}
             original = runtime.agent.run
 
             def spy(*args: object, **kwargs: object) -> object:
                 result = original(*args, **kwargs)
                 found = getattr(result, "tools", None) or []
-                tools["n"] = len(found)
+                observed["tools"] = len(found)
+                raw = getattr(result, "content", None)
+                observed["text"] = raw.strip() if isinstance(raw, str) else ""
+                observed["failed"] = _run_failed(result)
                 return result
 
             runtime.agent.run = spy  # type: ignore[method-assign]
             try:
                 runtime.ensure_task(f"bench-{provider}", "benchmark")
                 before = len(runtime.list_pending_cards())
-                result = runtime.run_turn(
+                runtime.run_turn(
                     TurnRequest(
                         task_id=f"bench-{provider}",
                         origin=TurnOrigin.USER,
@@ -104,15 +117,25 @@ def _run_profile(
                     )
                 )
                 cards = len(runtime.list_pending_cards()) - before
-                valid = "sí" if result.reply.strip() else "no"
+                useful = observed["tools"] > 0 or bool(observed["text"])
+                valid = "error" if observed["failed"] or not useful else "sí"
             finally:
                 runtime.memory.close()
                 runtime.store.close()
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         elapsed = time.perf_counter() - started
-        return (provider, model_id, f"{elapsed:.2f}", "0", "0", f"no: {exc}")
+        return (provider, model_id, f"{elapsed:.2f}", "0", "0", "error")
     elapsed = time.perf_counter() - started
-    return (provider, model_id, f"{elapsed:.2f}", str(tools["n"]), str(cards), valid)
+    return (provider, model_id, f"{elapsed:.2f}", str(observed["tools"]), str(cards), valid)
+
+
+def _run_failed(result: object) -> bool:
+    """Agno traga el 404 y deja el mensaje en ``content`` con status error."""
+    status = getattr(result, "status", None)
+    label = getattr(status, "value", None)
+    if label is None:
+        label = "" if status is None else str(status)
+    return str(label).casefold().endswith("error")
 
 
 def _print_table(rows: list[tuple[str, ...]]) -> None:
