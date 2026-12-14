@@ -236,3 +236,35 @@ Cada tarea es un PR. No se abre la siguiente con la anterior en rojo. TG-T3 no s
 - `__main__.py` y `init_wizard.py` (TG-T3).
 - Git dentro del vault del usuario.
 - Cambios a `concept_id`, `chunk_id` o `shared/fixtures`.
+
+# Plan — Tareas y recordatorios locales
+
+Spec: [`specs/SPEC-reminders-and-tasks.md`](../specs/SPEC-reminders-and-tasks.md).
+
+v1 solo en `.assistant/runtime.sqlite3`. Sin Google Calendar y sin nota `_meta/tasks.md`.
+
+```text
+TR-T1 Tablas, modelos y TaskReminderService
+  → TR-T2 Tools, reloj dinámico y skills
+    → TR-T3 Despacho Telegram, runner y CLI
+```
+
+Cada tarea es un PR. No se abre la siguiente con la anterior en rojo. TR-T3 no se implementa junto con TR-T1 y TR-T2.
+
+## Decisiones que las tareas tienen que respetar
+
+- Catch-up de 24 h: se entrega si el atraso es menor; si llega a 24 h, `expired`.
+- `claim_due_reminders` es at-most-once después de `fired`. Tres fallos pasan a `failed`.
+- Hora naive se interpreta en la zona pedida o en `default_timezone`, se guarda en UTC y se rechaza si ya pasó.
+- Título, notas y mensaje pasan por `redact_and_truncate` antes de persistir.
+- Seis tools, sin `ApprovalCard`. Listar es `LOW`. Crear, completar, programar y cancelar es `MEDIUM`.
+- La hora va en el bloque dinámico. El prefijo estático no cambia entre turnos.
+- Un recordatorio solo se programa si la persona lo pidió.
+- El bloque `goals` de la entrevista acepta una meta operativa y no exige un trimestre.
+
+## Fuera de TR-T1 y TR-T2
+
+- El despacho en `telegram.py`, el runner y los subcomandos de la CLI (TR-T3).
+- Google Calendar.
+- Git dentro del vault del usuario.
+- Cambios a `concept_id`, `chunk_id` o `shared/fixtures`.

@@ -797,3 +797,91 @@ Verificación:
 ```bash
 uv run pytest tests/channels/messaging/ tests/channels/cli/test_init_wizard.py
 ```
+
+# Tareas y recordatorios locales
+
+Spec: `specs/SPEC-reminders-and-tasks.md`.
+
+El historial de M1–M6, Onboarding y Telegram queda como está. Estas tareas no reabren esos módulos. TR-T3 no se implementa junto con TR-T1 y TR-T2.
+
+## TR-T1 — Tablas y servicio
+
+Estado: pendiente.
+
+Depende del runtime SQLite.
+
+Criterios de aceptación:
+
+- `user_tasks` y `reminders` viven en `runtime.sqlite3`.
+- El CRUD filtra por `scope`. Una hora naive pasa a UTC. Una hora ya pasada se rechaza.
+- Título, notas y mensaje se redactan antes de guardar.
+- Un atraso menor a 24 h sigue entregable. Uno de 24 h o más queda `expired`.
+- `mark_reminder_fired` no lo devuelve de nuevo. Al tercer fallo queda `failed`.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/state_store.py`
+- `src/obsidian_okf_assistant/agent/tasks_reminders.py`
+- `tests/agent/test_tasks_and_reminders.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_tasks_and_reminders.py
+```
+
+## TR-T2 — Tools, reloj y skills
+
+Estado: pendiente.
+
+Depende de TR-T1.
+
+Criterios de aceptación:
+
+- Las seis tools ejecutan sin tarjeta. Listar es `LOW`. El resto operativo es `MEDIUM`.
+- El Ledger anota `TOOL_INVOKED` y `TOOL_SUCCEEDED`.
+- El bloque dinámico trae `[CURRENT_TIME: ...]` y, si hay canal, el destino del aviso.
+- Dos turnos con distinta hora comparten el prefijo estático byte a byte.
+- La entrevista acepta una meta operativa. Existe `skills/task-and-reminders`.
+- No se toca `telegram.py`, `__main__.py` ni la CLI.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/policy.py`
+- `src/obsidian_okf_assistant/agent/tools.py`
+- `src/obsidian_okf_assistant/agent/runtime.py`
+- `src/obsidian_okf_assistant/agent/models.py`
+- `skills/onboarding-interview/SKILL.md`
+- `skills/task-and-reminders/SKILL.md`
+- `tests/agent/test_tasks_and_reminders.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_tasks_and_reminders.py tests/agent/test_runtime.py
+```
+
+## TR-T3 — Despacho, runner y CLI
+
+Estado: pendiente.
+
+Depende de TR-T2.
+
+Criterios de aceptación:
+
+- El puente de Telegram reclama los avisos vencidos, aclara la hora original si el atraso es menor a 24 h, marca `fired` o suma un fallo.
+- Hay subcomandos de CLI para listar y completar, sin escribir el vault.
+- No hay proyección a `_meta/tasks.md` ni cliente de Google Calendar.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/channels/messaging/telegram.py`
+- `src/obsidian_okf_assistant/channels/messaging/__main__.py`
+- `src/obsidian_okf_assistant/channels/cli/app.py`
+- tests del despacho y de la CLI
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_tasks_and_reminders.py tests/channels/messaging/test_telegram_bridge.py tests/channels/cli/
+```
