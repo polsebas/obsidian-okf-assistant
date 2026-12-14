@@ -27,6 +27,7 @@ _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _ASSIGNMENT = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 _DEFAULT_HOST = "http://127.0.0.1:11434"
 _DEFAULT_MODELS = ("qwen3.5:3b", "qwen3.5:9b", "qwen3.5:14b")
+_EMBEDDING_MARKERS = ("embed", "bge-", "mxbai-embed", "nomic-embed", "snowflake-arctic-embed")
 _PROFILES = frozenset({"conservative", "strict", "agile"})
 
 OllamaProbe = Callable[[str], tuple[bool, tuple[str, ...]]]
@@ -229,7 +230,7 @@ def run_init_wizard(
 
 
 def _propose_models(available: tuple[str, ...]) -> tuple[str, str, str]:
-    names = list(available)
+    names = [name for name in available if not _is_embedding(name)]
 
     def pick(preferred: str, index: int) -> str:
         if preferred in names:
@@ -243,6 +244,11 @@ def _propose_models(available: tuple[str, ...]) -> tuple[str, str, str]:
         pick(_DEFAULT_MODELS[1], 0),
         pick(_DEFAULT_MODELS[2], len(names) - 1),
     )
+
+
+def _is_embedding(name: str) -> bool:
+    folded = name.casefold()
+    return any(marker in folded for marker in _EMBEDDING_MARKERS)
 
 
 def _parse_models(raw: str) -> tuple[str, str, str] | None:

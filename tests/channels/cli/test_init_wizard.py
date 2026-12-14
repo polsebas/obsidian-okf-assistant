@@ -216,6 +216,35 @@ def test_catalog_empty_token_and_home_default(tmp_path: Path) -> None:
     assert "custom:" not in env
 
 
+def test_proposal_skips_embedding_models(tmp_path: Path) -> None:
+    console = Console(record=True, no_color=True, width=120)
+    code = _run(
+        tmp_path,
+        _answers("notes"),
+        console=console,
+        ollama_probe_fn=lambda _host: (
+            True,
+            (
+                "nomic-embed-text:latest",
+                "bge-m3:latest",
+                "mxbai-embed-large",
+                "snowflake-arctic-embed:latest",
+                "qwen3:8b",
+            ),
+        ),
+    )
+    assert code == 0
+    text = console.export_text()
+    assert "nomic-embed-text:latest" in text
+    assert "router=qwen3:8b primary=qwen3:8b heavy=qwen3:8b" in text
+    env = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "LLM_MODEL_ROUTER=qwen3:8b" in env
+    assert "nomic-embed" not in env
+    assert "bge-m3" not in env
+    assert "mxbai-embed" not in env
+    assert "snowflake-arctic-embed" not in env
+
+
 def test_preserves_comments_quotes_and_rejects_a_broken_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     vault = tmp_path / "ya"
     vault.mkdir()
