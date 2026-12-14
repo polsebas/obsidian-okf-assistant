@@ -186,6 +186,127 @@ def reminder_from_row(row: tuple[object, ...]) -> ReminderRecord:
     )
 
 
+def format_task_list(
+    tasks: tuple[UserTaskRecord, ...],
+    *,
+    scope: str | None = None,
+    show_all: bool = False,
+) -> str:
+    """Lista corta. El número es el de los pendientes, salvo con ``show_all``."""
+    if show_all:
+        rows = [item for item in tasks if scope is None or item.scope == scope]
+        if not rows:
+            return "Ninguna tarea."
+        lines = [
+            f"#{index} [{item.scope}] {item.status.value} {item.title}"
+            for index, item in enumerate(rows, start=1)
+        ]
+        return "\n".join(lines)
+    pending_rows = [row for row in tasks if row.status is UserTaskStatus.PENDING]
+    pending = [
+        (index, item)
+        for index, item in enumerate(pending_rows, start=1)
+        if scope is None or item.scope == scope
+    ]
+    if not pending:
+        return "Ninguna tarea."
+    return "\n".join(f"#{index} [{item.scope}] {item.title}" for index, item in pending)
+
+
+def format_reminder_list(
+    reminders: tuple[ReminderRecord, ...],
+    timezone_name: str,
+    *,
+    show_all: bool = False,
+) -> str:
+    """Hora local de ``timezone_name``. ``R1`` sigue el orden de los activos."""
+    if show_all:
+        rows = list(reminders)
+    else:
+        rows = [item for item in reminders if item.status is ReminderStatus.SCHEDULED]
+    if not rows:
+        return "Ningún recordatorio."
+    return "\n".join(
+        f"R{index} {_local_stamp(item, timezone_name)} [{item.scope}] {item.message}"
+        for index, item in enumerate(rows, start=1)
+    )
+
+
+def resolve_task_ref(tasks: tuple[UserTaskRecord, ...], raw: str) -> tuple[int, UserTaskRecord]:
+    """Acepta ``1``, ``#1`` o el id interno. El número sale de la lista pendiente."""
+    pending = [item for item in tasks if item.status is UserTaskStatus.PENDING]
+    token = raw.strip()
+    if token.startswith("#"):
+        token = token[1:].strip()
+    if token.isdigit():
+        number = int(token)
+        if number < 1 or number > len(pending):
+            raise AgentError(f"no existe la tarea #{number}")
+        return number, pending[number - 1]
+    for number, item in enumerate(pending, start=1):
+        if item.id == token:
+            return number, item
+    for item in tasks:
+        if item.id == token:
+            raise AgentError(f"la tarea {token} no está pendiente")
+    raise AgentError(f"no existe la tarea {token}")
+
+
+def resolve_reminder_ref(
+    reminders: tuple[ReminderRecord, ...],
+    raw: str,
+) -> tuple[int, ReminderRecord]:
+    """Acepta ``1``, ``R1``, ``r1`` o el id interno. El número sale de los activos."""
+    active = [item for item in reminders if item.status is ReminderStatus.SCHEDULED]
+    token = raw.strip()
+    number = _reminder_number(token)
+    if number is not None:
+        if number < 1 or number > len(active):
+            raise AgentError(f"no existe el recordatorio R{number}")
+        return number, active[number - 1]
+    for index, item in enumerate(active, start=1):
+        if item.id == token:
+            return index, item
+    for item in reminders:
+        if item.id == token:
+            raise AgentError(f"el recordatorio {token} no está programado")
+    raise AgentError(f"no existe el recordatorio {token}")
+
+
+def reminder_local_clock(reminder: ReminderRecord, timezone_name: str) -> str:
+    """Hora original ``HH:MM`` en la zona del pedido."""
+    due = _due_utc(reminder)
+    try:
+        zone = ZoneInfo(reminder.timezone or timezone_name)
+    except ZoneInfoNotFoundError:
+        zone = ZoneInfo("UTC")
+    return due.astimezone(zone).strftime("%H:%M")
+
+
+def _reminder_number(token: str) -> int | None:
+    if len(token) >= 2 and token[0] in {"R", "r"} and token[1:].isdigit():
+        return int(token[1:])
+    if token.isdigit():
+        return int(token)
+    return None
+
+
+def _local_stamp(reminder: ReminderRecord, timezone_name: str) -> str:
+    due = _due_utc(reminder)
+    try:
+        zone = ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        zone = ZoneInfo("UTC")
+    return due.astimezone(zone).strftime("%Y-%m-%d %H:%M")
+
+
+def _due_utc(reminder: ReminderRecord) -> datetime:
+    parsed = datetime.fromisoformat(reminder.due_at)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
 def _required_text(value: str) -> str:
     cleaned = redact_and_truncate(value.strip()).text.strip()
     if cleaned == "":

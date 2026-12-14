@@ -116,7 +116,11 @@ def run_coordinated(
     install_signals: bool = False,
     lock: threading.Lock | None = None,
 ) -> None:
-    """Una pasada por puente, en el mismo hilo, con el runtime bajo un candado."""
+    """Una pasada por puente, en el mismo hilo, con el runtime bajo un candado.
+
+    ``TelegramBridge.poll_once`` reclama los recordatorios vencidos adentro
+    de ese candado, tanto en ``--adapter telegram`` como en ``--adapter all``.
+    """
     pause = sleep or time.sleep
     halted = stop or threading.Event()
     if install_signals:
@@ -250,7 +254,7 @@ def _run_telegram(
             success_interval=0.0,
             token=settings.bot_token,
             install_signals=True,
-        )
+        )  # poll_once también despacha recordatorios vencidos
     finally:
         _shutdown(runtime, store, bridge)
     return 0

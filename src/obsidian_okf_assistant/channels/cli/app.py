@@ -23,6 +23,13 @@ from obsidian_okf_assistant.agent.models import (
 from obsidian_okf_assistant.agent.runtime import AssistantRuntime
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
+from obsidian_okf_assistant.agent.tasks_reminders import (
+    TaskReminderService,
+    format_reminder_list,
+    format_task_list,
+    resolve_reminder_ref,
+    resolve_task_ref,
+)
 from obsidian_okf_assistant.channels.cli.config import CLIConfigError, CLISettings
 from obsidian_okf_assistant.channels.cli.init_wizard import (
     probe_github,
@@ -82,6 +89,9 @@ class ChannelRuntime(Protocol):
 
     def reconcile_uncertain(self, command_id: str) -> MutationRecord:
         """Lee el disco y cierra la mutación incierta."""
+
+    tasks: TaskReminderService
+    timezone_name: str
 
 
 RuntimeFactory = Callable[[CLISettings, argparse.Namespace], ChannelRuntime]
@@ -151,6 +161,22 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--no-sync", action="store_true")
     chat.add_argument("--scope", action="append", default=None)
     chat.add_argument("--actor", default=_ACTOR)
+    tasks = commands.add_parser("tasks", help="Pendientes locales, sin el modelo")
+    task_commands = tasks.add_subparsers(dest="tasks_command", required=True)
+    task_list = task_commands.add_parser("list", help="Lista pendientes")
+    task_list.add_argument("--scope", default=None)
+    task_list.add_argument("--all", action="store_true")
+    task_add = task_commands.add_parser("add", help="Anota un pendiente")
+    task_add.add_argument("title")
+    task_add.add_argument("--scope", default="personal")
+    task_done = task_commands.add_parser("done", help="Marca un pendiente como hecho")
+    task_done.add_argument("task_id")
+    reminders = commands.add_parser("reminders", help="Recordatorios locales, sin el modelo")
+    reminder_commands = reminders.add_subparsers(dest="reminders_command", required=True)
+    reminder_list = reminder_commands.add_parser("list", help="Lista recordatorios")
+    reminder_list.add_argument("--all", action="store_true")
+    reminder_cancel = reminder_commands.add_parser("cancel", help="Cancela un recordatorio activo")
+    reminder_cancel.add_argument("reminder_id")
     return parser
 
 
@@ -203,6 +229,7 @@ def build_runtime(settings: CLISettings, args: argparse.Namespace) -> AssistantR
             llm_base_url=settings.llm_base_url,
             llm_api_key=settings.llm_api_key,
         ),
+        timezone_name=settings.timezone_name,
         session_id=str(getattr(args, "session_id", "cli-default")),
     )
 
@@ -227,6 +254,73 @@ def _dispatch(
         return _cards(args, runtime, console)
     if command == "chat":
         return _chat(args, runtime, console, read_line)
+    if command == "tasks":
+        return _tasks(args, runtime, console)
+    if command == "reminders":
+        return _reminders(args, runtime, console)
+    render_error(console, CLIConfigError("comando desconocido"))
+    return 2
+
+
+def _plain(console: Console, text: str) -> None:
+    console.print(text, markup=False)
+
+
+def _tasks(args: argparse.Namespace, runtime: ChannelRuntime, console: Console) -> int:
+    action = str(args.tasks_command)
+    if action == "list":
+        scope = None if args.scope is None else str(args.scope)
+        _plain(
+            console,
+            format_task_list(
+                runtime.tasks.list_tasks(),
+                scope=scope,
+                show_all=bool(args.all),
+            ),
+        )
+        return 0
+    if action == "add":
+        created = runtime.tasks.add_task(str(args.title), str(args.scope), actor=_ACTOR)
+        number, _task = resolve_task_ref(runtime.tasks.list_tasks(), created.id)
+        _plain(console, f"#{number} [{created.scope}] {created.title}")
+        return 0
+    if action == "done":
+        try:
+            number, task = resolve_task_ref(runtime.tasks.list_tasks(), str(args.task_id))
+            runtime.tasks.complete_task(task.id)
+        except AgentError as exc:
+            render_error(console, exc)
+            return 1
+        _plain(console, f"Hecha #{number} [{task.scope}] {task.title}")
+        return 0
+    render_error(console, CLIConfigError("comando desconocido"))
+    return 2
+
+
+def _reminders(args: argparse.Namespace, runtime: ChannelRuntime, console: Console) -> int:
+    action = str(args.reminders_command)
+    if action == "list":
+        _plain(
+            console,
+            format_reminder_list(
+                runtime.tasks.list_reminders(),
+                runtime.timezone_name,
+                show_all=bool(args.all),
+            ),
+        )
+        return 0
+    if action == "cancel":
+        try:
+            number, reminder = resolve_reminder_ref(
+                runtime.tasks.list_reminders(),
+                str(args.reminder_id),
+            )
+            runtime.tasks.cancel_reminder(reminder.id)
+        except AgentError as exc:
+            render_error(console, exc)
+            return 1
+        _plain(console, f"Cancelado R{number} [{reminder.scope}] {reminder.message}")
+        return 0
     render_error(console, CLIConfigError("comando desconocido"))
     return 2
 

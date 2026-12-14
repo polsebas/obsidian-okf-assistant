@@ -55,6 +55,7 @@ def open_runtime(
         store=store,
         skills=SkillsLoader(settings.skills_root),
         model=model,
+        timezone_name=settings.timezone_name,
         session_id=str(getattr(args, "session_id", "cli-default")),
     )
 

@@ -90,6 +90,18 @@ Cero proactividad no pedida: el modelo no ofrece ni programa un recordatorio si 
 
 `skills/task-and-reminders`: `name` igual al directorio, `metadata.version` `1.0.0`. Pendientes con `add_task`, `list_tasks` y `complete_task`. `schedule_reminder` solo ante un pedido explícito. Respuesta corta.
 
+## Despacho y comandos
+
+TR-T3. Cada `poll_once` de Telegram, también dentro de `--adapter all` y bajo el mismo candado del runtime, llama a `dispatch_due_reminders`.
+
+- Manda un solo `sendMessage` al `target_chat_id`.
+- Si el atraso es de al menos un minuto y menor a 24 h, el texto dice la hora original: `Recordatorio (de las 10:00): ...`.
+- Si el envío sale bien, la fila pasa a `fired` y el Ledger anota `TOOL_SUCCEEDED`.
+- Si falla la red, suma un intento. Al tercero queda `failed`. El log no muestra el token ni `/bot<token>/`.
+- Un atraso de 24 h o más no se manda: el claim lo deja `expired`.
+
+El turno de texto o de voz lleva `target_channel="telegram"` y `target_chat_id` del chat. `/tasks`, `/done`, `/reminders` y `/cancel` son código, sin LLM, y un usuario fuera de la allowlist no los dispara. La CLI tiene `assistant tasks` y `assistant reminders` con el mismo criterio. `ASSISTANT_TIMEZONE` vacío usa la zona local.
+
 ## Boundaries
 
 - No Google Calendar, no OAuth y ninguna red para esto.

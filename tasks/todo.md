@@ -863,7 +863,7 @@ uv run pytest tests/agent/test_tasks_and_reminders.py tests/agent/test_runtime.p
 
 ## TR-T3 — Despacho, runner y CLI
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de TR-T2.
 

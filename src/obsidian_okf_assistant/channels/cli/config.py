@@ -32,6 +32,7 @@ class CLISettings(BaseModel):
     approval_ttl_seconds: int = 86400
     max_autonomous_turns: int = 3
     ollama_think: bool = False
+    timezone_name: str | None = None
     provider: str = "ollama"
     llm_base_url: str | None = None
     llm_api_key: str | None = Field(default=None, repr=False)
@@ -62,6 +63,7 @@ class CLISettings(BaseModel):
                     "MAX_AUTONOMOUS_TURNS",
                 ),
                 ollama_think=_as_bool(merged.get("OLLAMA_THINK"), default=False),
+                timezone_name=_timezone_name(merged.get("ASSISTANT_TIMEZONE")),
                 provider=_provider(merged),
                 llm_base_url=_llm_base_url(merged),
                 llm_api_key=_llm_api_key(merged),
@@ -187,6 +189,12 @@ def _put(target: dict[str, str], key: str, value: object) -> None:
 
 
 _OPENAI_LIKE = frozenset({"openai_like", "lemonade"})
+
+
+def _timezone_name(value: str | None) -> str | None:
+    if value is None or value.strip() == "":
+        return None
+    return value.strip()
 
 
 def _provider(merged: Mapping[str, str]) -> str:

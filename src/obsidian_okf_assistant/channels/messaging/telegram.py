@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
@@ -19,6 +20,14 @@ from obsidian_okf_assistant.agent.models import (
     TurnRequest,
 )
 from obsidian_okf_assistant.agent.runtime import AssistantRuntime
+from obsidian_okf_assistant.agent.tasks_reminders import (
+    ReminderRecord,
+    format_reminder_list,
+    format_task_list,
+    reminder_local_clock,
+    resolve_reminder_ref,
+    resolve_task_ref,
+)
 from obsidian_okf_assistant.channels.messaging.config import (
     TELEGRAM_PROVENANCE,
     TelegramBridgeSettings,
@@ -39,15 +48,28 @@ from obsidian_okf_assistant.channels.messaging.voice import (
     validate_voice_limits,
 )
 from obsidian_okf_assistant.memory.errors import MemoryError
+from obsidian_okf_assistant.memory.models import OperationalEventType
 from obsidian_okf_assistant.vault.errors import VaultError
 
 ADAPTER = "telegram"
 _LOG = logging.getLogger("obsidian_okf_assistant.channels.messaging.telegram")
-_COMMANDS = frozenset({"/start", "/help", "/sync", "/audit", "/cards"})
+_COMMANDS = frozenset(
+    {
+        "/start",
+        "/help",
+        "/sync",
+        "/audit",
+        "/cards",
+        "/tasks",
+        "/done",
+        "/reminders",
+        "/cancel",
+    }
+)
 _HELP = (
     "Asistente OKF.\n"
     "Mandame texto o un audio.\n"
-    "Comandos: /sync, /audit, /cards, /help.\n"
+    "Comandos: /sync, /audit, /cards, /tasks, /done, /reminders, /cancel, /help.\n"
     "Las mutaciones llegan como tarjeta con botones."
 )
 _VOICE_TOO_BIG = (
@@ -122,6 +144,7 @@ class TelegramBridge:
             newest = update_id
         if newest is not None:
             self.store.set_cursor(ADAPTER, str(newest + 1))
+        self.dispatch_due_reminders()
         return handled
 
     def _offset(self) -> str | None:
@@ -162,9 +185,10 @@ class TelegramBridge:
         text = message.get("text")
         if not isinstance(text, str) or text.strip() == "":
             return
-        command = _command_name(text)
+        command = _command_call(text)
         if command is not None:
-            self._guard(chat_id, lambda: self._on_command(chat_id, command))
+            name, argument = command
+            self._guard(chat_id, lambda: self._on_command(chat_id, name, argument))
             return
         self._guard(chat_id, lambda: self._converse(chat_id, text))
 
@@ -205,9 +229,59 @@ class TelegramBridge:
             return
         self._guard(chat_id, lambda: self._converse(chat_id, text))
 
-    def _on_command(self, chat_id: int, name: str) -> None:
+    def dispatch_due_reminders(self) -> int:
+        """Manda cada aviso vencido una sola vez. Un fallo de red suma un intento."""
+        now = self.runtime._clock()
+        due = self.runtime.store.claim_due_reminders(
+            now,
+            target_channel="telegram",
+            max_catchup_hours=24,
+        )
+        sent = 0
+        for reminder in due:
+            chat_id = _chat_target(reminder.target_chat_id)
+            if chat_id is None:
+                self.runtime.store.record_reminder_delivery_failure(reminder.id)
+                continue
+            try:
+                self._send(chat_id, _reminder_notice(reminder, now))
+            except TelegramBridgeError as exc:
+                _LOG.warning("telegram reminder: %s", self._redact(str(exc)))
+                if exc.transient:
+                    self.runtime.store.record_reminder_delivery_failure(reminder.id)
+                continue
+            self.runtime.store.mark_reminder_fired(reminder.id, now)
+            self.runtime.memory.record_tool_event(
+                namespace="session",
+                event_type=OperationalEventType.TOOL_SUCCEEDED,
+                text=f"dispatch_reminder {reminder.id}",
+                created_at=now if now.tzinfo is not None else now.replace(tzinfo=UTC),
+            )
+            sent += 1
+        return sent
+
+    def _on_command(self, chat_id: int, name: str, argument: str) -> None:
         if name in {"/start", "/help"}:
             self._send(chat_id, _HELP)
+            return
+        if name == "/tasks":
+            scope = argument.split(maxsplit=1)[0] if argument else None
+            self._send(chat_id, format_task_list(self.runtime.tasks.list_tasks(), scope=scope))
+            return
+        if name == "/done":
+            self._send(chat_id, _done_text(self.runtime, argument))
+            return
+        if name == "/reminders":
+            self._send(
+                chat_id,
+                format_reminder_list(
+                    self.runtime.tasks.list_reminders(),
+                    self.runtime.timezone_name,
+                ),
+            )
+            return
+        if name == "/cancel":
+            self._send(chat_id, _cancel_text(self.runtime, argument))
             return
         if name == "/sync":
             report = self.runtime.sync_vault()
@@ -237,6 +311,8 @@ class TelegramBridge:
                 origin=TurnOrigin.USER,
                 text=text,
                 scopes=self.settings.scopes,
+                target_channel="telegram",
+                target_chat_id=str(chat_id),
             )
         )
         self._send(chat_id, result.reply)
@@ -474,15 +550,56 @@ def _parse_callback(data: str) -> tuple[str, str] | None:
     return kind, command_id
 
 
-def _command_name(text: str) -> str | None:
+def _command_call(text: str) -> tuple[str, str] | None:
     raw = text.strip()
     if not raw.startswith("/"):
         return None
-    head = raw.split(maxsplit=1)[0]
+    head, _, rest = raw.partition(" ")
     name = head.split("@", 1)[0].casefold()
-    if name in _COMMANDS:
-        return name
-    return None
+    if name not in _COMMANDS:
+        return None
+    return name, rest.strip()
+
+
+def _done_text(runtime: AssistantRuntime, argument: str) -> str:
+    if argument.strip() == "":
+        return "Falta el número de la tarea."
+    try:
+        number, task = resolve_task_ref(runtime.tasks.list_tasks(), argument)
+        runtime.tasks.complete_task(task.id)
+    except AgentError as exc:
+        return str(exc)
+    return f"Hecha #{number} [{task.scope}] {task.title}"
+
+
+def _cancel_text(runtime: AssistantRuntime, argument: str) -> str:
+    if argument.strip() == "":
+        return "Falta el número del recordatorio."
+    try:
+        number, reminder = resolve_reminder_ref(runtime.tasks.list_reminders(), argument)
+        runtime.tasks.cancel_reminder(reminder.id)
+    except AgentError as exc:
+        return str(exc)
+    return f"Cancelado R{number} [{reminder.scope}] {reminder.message}"
+
+
+def _reminder_notice(reminder: ReminderRecord, now: datetime) -> str:
+    due = datetime.fromisoformat(reminder.due_at)
+    if due.tzinfo is None:
+        due = due.replace(tzinfo=UTC)
+    current = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    late = current.astimezone(UTC) - due.astimezone(UTC)
+    if late >= timedelta(minutes=1):
+        clock = reminder_local_clock(reminder, "UTC")
+        return f"Recordatorio (de las {clock}): {reminder.message}"
+    return f"Recordatorio: {reminder.message}"
+
+
+def _chat_target(value: str) -> int | None:
+    try:
+        return int(value)
+    except ValueError:
+        return None
 
 
 def _updates(value: object) -> list[dict[str, object]]:
