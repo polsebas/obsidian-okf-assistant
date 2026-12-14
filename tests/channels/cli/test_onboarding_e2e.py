@@ -151,12 +151,12 @@ def _rest() -> OnboardingPatch:
 
 def _answers(vault: str) -> object:
     table = {
-        "Modelos (router": "",
-        "Obsidian": "n",
-        "Ruta del vault": vault,
-        "GitHub Issues": "n",
-        "puente de Telegram": "n",
-        "Perfil de gobernanza": "",
+        "carpeta de notas": "n",
+        "Dónde está": vault,
+        "pido permiso": "",
+        "elegir los modelos": "n",
+        "GitHub ahora": "n",
+        "Telegram ahora": "n",
     }
 
     def answer(prompt: str) -> str:

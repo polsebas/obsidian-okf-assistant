@@ -70,6 +70,23 @@ class OperationalRigidity(StrEnum):
     RIGID = "rigid"
 
 
+class ProactivityLevel(StrEnum):
+    """Cuánto propone el asistente sin que se lo pidan."""
+
+    REACTIVE = "reactive"
+    GENTLE = "gentle"
+    ACCOUNTABILITY = "accountability"
+
+
+_PROACTIVITY_LIMITS: dict[ProactivityLevel, str] = {
+    ProactivityLevel.REACTIVE: (
+        "No escribe ni ofrece nada por iniciativa propia, salvo un pedido o un recordatorio explícito."
+    ),
+    ProactivityLevel.GENTLE: "Puede sugerir un siguiente paso, sin escribir ni avisar por su cuenta.",
+    ProactivityLevel.ACCOUNTABILITY: "Puede recordar lo ya acordado, sin inventar tareas nuevas.",
+}
+
+
 class DomainProfile(BaseModel):
     """Un ámbito de trabajo del usuario."""
 
@@ -120,13 +137,14 @@ class RoutineProfile(BaseModel):
 
 
 class StyleProfile(BaseModel):
-    """Tono del asistente."""
+    """Tono del asistente y cuánto propone sin que se lo pidan."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     tone: str = Field(min_length=1)
     language: str = "es"
     verbosity: str = "media"
+    proactivity_level: ProactivityLevel = ProactivityLevel.REACTIVE
 
 
 class GovernanceProfile(BaseModel):
@@ -567,7 +585,9 @@ def _profile_md(draft: OnboardingDraft, scope: str) -> str:
         "# Perfil\n\n"
         f"## Metodología\n\n{method.rigidity.value}\n\n{method.summary}\n\n"
         f"## Estilo\n\nTono: {style.tone}\nIdioma: {style.language}\n"
-        f"Verbosidad: {style.verbosity}\n\n"
+        f"Verbosidad: {style.verbosity}\n"
+        f"Proactividad: {style.proactivity_level.value}\n\n"
+        f"## Límites de interacción\n\n{_PROACTIVITY_LIMITS[style.proactivity_level]}\n\n"
         f"## Gobernanza\n\nAprobación: {governance.approval}\n"
         f"{governance.secrets_policy}\n\n{constraints}\n"
     )
@@ -578,7 +598,11 @@ def _assistant_doc(draft: OnboardingDraft) -> dict[str, object]:
     return {
         "domains": [item.slug for item in sorted(draft.domains, key=lambda item: item.slug)],
         "language": "es" if style is None else style.language,
+        "proactivity_level": ProactivityLevel.REACTIVE.value
+        if style is None
+        else style.proactivity_level.value,
         "tone": "TBD" if style is None else style.tone,
+        "verbosity": "media" if style is None else style.verbosity,
         "version": "1.0",
     }
 
@@ -601,6 +625,14 @@ def _governance_doc(draft: OnboardingDraft) -> dict[str, object]:
         "rigidity": "semi_structured" if method is None else method.rigidity.value,
         "secrets_policy": _SECRETS_POLICY if governance is None else governance.secrets_policy,
     }
+
+
+def _style_preference(style: StyleProfile) -> str:
+    limit = _PROACTIVITY_LIMITS[style.proactivity_level]
+    return (
+        f"Tono {style.tone}. Idioma {style.language}. "
+        f"Verbosidad {style.verbosity}. Proactividad {style.proactivity_level.value}. {limit}"
+    )
 
 
 def _facts(draft: OnboardingDraft, scope: str) -> list[SeedFact]:
@@ -650,7 +682,7 @@ def _facts(draft: OnboardingDraft, scope: str) -> list[SeedFact]:
                 fact_id="onboarding-style",
                 scope=scope,
                 category=SemanticCategory.USER_PREFERENCE,
-                text=f"Tono {style.tone}. Idioma {style.language}. Verbosidad {style.verbosity}.",
+                text=_style_preference(style),
             )
         )
     governance = draft.governance

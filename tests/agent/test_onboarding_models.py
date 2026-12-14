@@ -21,6 +21,7 @@ from obsidian_okf_assistant.agent.onboarding import (
     OnboardingService,
     OnboardingStatus,
     OperationalRigidity,
+    ProactivityLevel,
     RoutineProfile,
     StyleProfile,
     compile_artifacts,
@@ -132,8 +133,29 @@ def test_state_survives_reopen_and_compilation_is_stable(tmp_path: Path, monkeyp
         }
         assert all(item.authority == "user_onboarding" for item in first.facts)
         assert any(item.scope == "trabajo" for item in first.facts)
+        profile = next(item.content for item in first.notes if item.path == "_meta/profile.md")
+        assert "Proactividad: reactive" in profile
+        assert "iniciativa propia" in profile
+        assistant = yaml.safe_load(first.yaml_files[0].content)
+        assert assistant["tone"] == "directo"
+        assert assistant["language"] == "es"
+        assert assistant["verbosity"] == "media"
+        assert assistant["proactivity_level"] == "reactive"
+        assert any("iniciativa propia" in item.text for item in first.facts)
     finally:
         reopened.close()
+
+
+def test_style_defaults_to_reactive_and_the_patch_accepts_another_level() -> None:
+    style = StyleProfile(tone="directo")
+    assert style.proactivity_level is ProactivityLevel.REACTIVE
+    patched = OnboardingPatch(
+        style=StyleProfile(tone="directo", proactivity_level=ProactivityLevel.GENTLE)
+    )
+    assert patched.style is not None
+    assert patched.style.proactivity_level is ProactivityLevel.GENTLE
+    with pytest.raises(ValidationError):
+        StyleProfile.model_validate({"tone": "directo", "proactivity_level": "ruidoso"})
 
 
 def _full_patch() -> OnboardingPatch:

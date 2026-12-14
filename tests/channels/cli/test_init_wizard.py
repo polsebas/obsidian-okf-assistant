@@ -32,12 +32,22 @@ from obsidian_okf_assistant.channels.cli.init_wizard import (
 TOKEN = "ghp_super_secret_value"
 
 
-def test_new_okf_folder_reaches_infra_ready(tmp_path: Path) -> None:
-    code = _run(tmp_path, _answers(str(tmp_path / "notes")))
+def test_enter_accepts_a_minimal_start(tmp_path: Path) -> None:
+    console = Console(record=True, no_color=True, width=120)
+    code = _run(tmp_path, _answers(), console=console)
     assert code == 0
-    assert (tmp_path / "notes" / "Inbox").is_dir()
-    assert (tmp_path / "notes" / "_meta").is_dir()
-    assert not any((tmp_path / "notes" / "_meta").glob("*.md"))
+    notes = tmp_path / "home" / "assistant-notes"
+    assert (notes / "Inbox").is_dir()
+    assert (notes / "_meta").is_dir()
+    assert not any((notes / "_meta").glob("*.md"))
+    screen = console.export_text()
+    assert "Las notas van a quedar en" in screen
+    assert "Obsidian" not in screen
+    assert "frontmatter" not in screen
+    assert "router=" not in screen
+    env = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "TELEGRAM_BOT_TOKEN" not in env
+    assert "GITHUB_BRIDGE_TOKEN" not in env
     assert (tmp_path / ".assistant" / "memory.sqlite3").is_file()
     assert (tmp_path / ".assistant" / "governance.yaml").is_file()
     loaded = yaml.safe_load((tmp_path / ".assistant" / "governance.yaml").read_text(encoding="utf-8"))
@@ -59,14 +69,13 @@ def test_existing_vault_is_audited_without_changing_bytes(tmp_path: Path) -> Non
     console = Console(record=True, no_color=True, width=120)
     code = _run(
         tmp_path,
-        _answers("vault", obsidian="s"),
+        _answers("vault", has_notes="s"),
         console=console,
     )
     assert code == 0
     assert _bytes(vault) == before
     text = console.export_text()
-    assert "Notas: 2" in text
-    assert "Sin frontmatter: 1" in text
+    assert "Encontré 2 notas. 1 sin clasificar." in text
 
 
 def test_env_is_private_and_the_token_never_reaches_the_console(tmp_path: Path) -> None:
@@ -185,7 +194,14 @@ def test_catalog_empty_token_and_home_default(tmp_path: Path) -> None:
 
     code = _run(
         tmp_path,
-        _answers("", github="s", repo="acme/notes", authors="pablo, ana", probe="s"),
+        _answers(
+            "",
+            github="s",
+            repo="acme/notes",
+            authors="pablo, ana",
+            probe="s",
+            models_now="s",
+        ),
         console=console,
         secret_fn=lambda _prompt: "   ",
         ollama_probe_fn=catalog,
@@ -195,7 +211,7 @@ def test_catalog_empty_token_and_home_default(tmp_path: Path) -> None:
     assert code == 1
     text = console.export_text()
     assert seen_host == ["http://10.9.9.9:11434"]
-    assert "Modelos en Ollama: custom:1, custom:9" in text
+    assert "Voy a usar: custom:1, custom:1 y custom:9." in text
     assert "Falta el token" in text
     assert "   " not in text
     assert not (tmp_path / ".env").exists()
@@ -235,8 +251,8 @@ def test_proposal_skips_embedding_models(tmp_path: Path) -> None:
     )
     assert code == 0
     text = console.export_text()
-    assert "nomic-embed-text:latest" in text
-    assert "router=qwen3:8b primary=qwen3:8b heavy=qwen3:8b" in text
+    assert "nomic-embed-text:latest" not in text
+    assert "router=" not in text
     env = (tmp_path / ".env").read_text(encoding="utf-8")
     assert "LLM_MODEL_ROUTER=qwen3:8b" in env
     assert "nomic-embed" not in env
@@ -254,7 +270,15 @@ def test_preserves_comments_quotes_and_rejects_a_broken_env(tmp_path: Path, monk
     )
     code = _run(
         tmp_path,
-        _answers(str(vault), github="s", repo="acme/notes", authors="pablo", profile="strict", replace="s"),
+        _answers(
+            str(vault),
+            has_notes="s",
+            github="s",
+            repo="acme/notes",
+            authors="pablo",
+            profile="strict",
+            replace="s",
+        ),
         secret_fn=lambda _prompt: "tok en claro",
         github_probe_fn=lambda _token, _repo: True,
     )
@@ -270,7 +294,7 @@ def test_preserves_comments_quotes_and_rejects_a_broken_env(tmp_path: Path, monk
     (vault / "roto.md").write_bytes(b"---\n[\n---\n")
     before = (vault / "roto.md").read_bytes()
     kept = (tmp_path / ".assistant" / "governance.yaml").read_bytes()
-    assert _run(tmp_path, _answers(str(vault), obsidian="s", profile="agile", replace="n")) == 0
+    assert _run(tmp_path, _answers(str(vault), has_notes="s", profile="agile", replace="n")) == 0
     assert (vault / "roto.md").read_bytes() == before
     assert (tmp_path / ".assistant" / "governance.yaml").read_bytes() == kept
 
@@ -386,9 +410,9 @@ def test_probes_and_rejected_answers(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert probe_ollama("http://example.test/nolist") == (True, ())
     assert probe_github(TOKEN, "acme/notes") is True
     assert probe_telegram("123:ABC") is True
-    assert _run(tmp_path, _answers("notes", models="solo-uno")) == 1
+    assert _run(tmp_path, _answers("notes", models_now="s", models="solo-uno")) == 1
     assert not (tmp_path / ".env").exists()
-    assert _run(tmp_path, _answers("ausente", obsidian="s")) == 1
+    assert _run(tmp_path, _answers("ausente", has_notes="s")) == 1
     assert _run(tmp_path, _answers("notes", profile="raro")) == 1
     console = Console(record=True, no_color=True, width=120)
     assert (
@@ -432,9 +456,9 @@ def _run(
 
 
 def _answers(
-    vault: str,
+    folder: str = "",
     *,
-    obsidian: str = "n",
+    has_notes: str = "n",
     github: str = "n",
     repo: str = "",
     authors: str = "",
@@ -442,22 +466,24 @@ def _answers(
     telegram: str = "n",
     telegram_ids: str = "",
     telegram_probe: str = "n",
+    models_now: str = "n",
     models: str = "",
     profile: str = "",
     replace: str = "n",
 ) -> Callable[[str], str]:
     table = {
-        "Modelos (router": models,
-        "Obsidian": obsidian,
-        "Ruta del vault": vault,
-        "GitHub Issues": github,
-        "owner/repo": repo,
-        "Autores": authors,
+        "carpeta de notas": has_notes,
+        "Dónde está": folder,
+        "pido permiso": profile,
+        "elegir los modelos": models_now,
+        "Tres nombres": models,
+        "GitHub ahora": github,
+        "repositorio": repo,
+        "pueden escribir": authors,
         "con GitHub": probe,
-        "puente de Telegram": telegram,
+        "Telegram ahora": telegram,
         "IDs de Telegram": telegram_ids,
         "con Telegram": telegram_probe,
-        "Perfil de gobernanza": profile,
         "Reemplazar": replace,
     }
 

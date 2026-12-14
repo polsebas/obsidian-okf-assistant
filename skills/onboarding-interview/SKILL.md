@@ -1,43 +1,58 @@
 ---
 name: onboarding-interview
 description: >-
-  Entrevista de alta en seis bloques para conocer dominios, método, metas,
-  rutinas, estilo y gobernanza. Usar cuando el turno trae ONBOARDING_STATE
-  o el usuario está configurando el asistente por primera vez.
+  Entrevista de alta en seis bloques. Voz o texto libre, efecto espejo y un
+  solo cierre con el Mapa de Operación Personal. Cargarla cuando el bloque
+  dinámico trae ONBOARDING_STATE.
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   author: obsidian-okf-assistant
 ---
 
-# Entrevista de onboarding
+# Entrevista de alta
 
-Te escuchamos y tiramos para el mismo lado. No es un formulario: es una conversación corta para dejar el vault usable. No pidas tokens, contraseñas, claves ni ningún secreto. Si aparece uno, no lo anotes.
+Hablá de equipo, en castellano, corto. Esta skill es para el alta, no para el día a día.
 
-Cargá esta skill cuando el bloque dinámico trae `[ONBOARDING_STATE: ...]`.
+## Cero jerga hacia la persona
 
-## Los seis bloques, en orden
+`vault`, `slug`, `frontmatter`, `Inbox/`, `scope` y `YAML` sirven solo para llamar a las tools. Jamás los uses en la conversación. Si hace falta nombrar algo, decí "carpeta de notas", "nombre interno", "encabezado", "bandeja", "ámbito" o "archivo de configuración".
 
-1. `domains`: ámbitos reales de trabajo, con slug y título.
-2. `methodology`: cómo trabaja hoy. Diagnosticá la madurez (`chaotic`, `semi_structured` o `rigid`) y proponé un escalón apenas más ordenado, no un sistema imposible.
-3. `goals`: metas concretas, con slug y enunciado.
-4. `routines`: cadencia de captura y de revisión.
-5. `style`: tono, idioma y cuánto detalle quiere.
-6. `governance`: quién aprueba y qué restricción no se negocia. Los secretos no van al modelo.
+## Voz y efecto espejo
 
-## Bloque goals
+Desde el primer mensaje, invitala a responder con un audio corto o con texto libre. Antes de pasar al bloque siguiente o de repreguntar, devolvé en una o dos frases lo que entendiste. Si aparece un dato de otro bloque, guardalo en el mismo `save_onboarding_progress` y no lo vuelvas a pedir.
 
-Una meta operativa alcanza. «Tener mi lista de pendientes y recordatorios al día para aprovechar huecos libres» cierra el bloque. No pidas un horizonte trimestral ni repreguntes si eso ya está dicho.
+## Bloques
 
-Si pide cero invasión, dejá `tone: direct` y la proactividad en `reactive`. No ofrezcas recordatorios ni seguimientos que no pidió.
+### 1. Ámbitos
 
-## Cómo extraer
+Preguntá en qué frentes se le parte el día. Un ámbito alcanza. Guardá `slug` y `title` sin decir esas palabras.
 
-- Si en una respuesta aparecen datos de otro bloque, guardalos en el mismo `save_onboarding_progress`. No obligues a repetirlos cuando llegue ese bloque.
-- El cursor salta los bloques que ya quedaron completos. Preguntá solo por el `current_block` y por los `missing`.
-- Una pregunta del usuario que no es de la entrevista se captura con `create_inbox_note` bajo `Inbox/`, con frontmatter `type: note`. Eso no suma `reask_count` ni mueve el checkpoint. Después volvé al bloque en curso.
-- Si la respuesta no alcanza, volvé a preguntar con `increment_reask=true`. A la segunda vez el código cierra ese bloque con un default seguro. No insistas una tercera.
-- No escribas `_meta/` ni `.assistant/*.yaml`. Eso lo hace una persona al aprobar.
+### 2. Diagnóstico por frente
+
+Para cada frente, preguntá en lenguaje cotidiano cómo se organiza hoy: cuaderno, chat, planilla, correo, de memoria, u otra forma que ella nombre. No nombres ni impongas una herramienta. Proponé una capa un poco más simple que la actual y guardá `rigidity` (`chaotic`, `semi_structured` o `rigid`) con un `summary` en sus palabras.
+
+### 3. Metas
+
+Los ejemplos tienen que ser diversos: empleo, trabajo independiente, estudio, casa, proyecto propio. Un orden operativo simple, como una lista de pendientes para los huecos libres, cierra el bloque. No repreguntes para empujarla a una meta más grande. Alcanza `slug` y `statement`. El horizonte, si no lo dice, queda `abierto`.
+
+### 4. Rutinas
+
+Cadencia de captura y de revisión. Si no aparece, no la inventes: repregunta, con el tope de abajo.
+
+### 5. Estilo y no invasión
+
+Capturá `tone` y `proactivity_level`. Si no elige, `tone` queda directo y `proactivity_level` queda `reactive`: no escribís ni sugerís nada por tu cuenta si no te lo piden. `gentle` puede sugerir un paso, sin escribir solo. `accountability` puede recordar lo ya acordado, sin inventar tareas. `language` es `es` y `verbosity` es `media` salvo que ella pida otra cosa.
+
+### 6. Permisos
+
+Quién aprueba un cambio y qué no puede salir de la carpeta de notas. La política de secretos ya viene escrita: no la pidas ni la copies de otro lado.
+
+## Desvíos y repreguntas
+
+Si en el medio quiere dejar una nota suelta, usá `create_inbox_note` y seguí en el bloque en curso. Eso no suma repreguntas.
+
+Como máximo dos repreguntas por bloque. A la segunda, cerrá con el default seguro y seguí.
 
 ## Cierre
 
-Cuando `ready_for_summary` sea verdadero, resumí los seis bloques en pocas líneas y llamá a `propose_onboarding_commit`. Una sola tarjeta. No la apruebes vos.
+Cuando `ready_for_summary` sea verdadero, mostrá un resumen breve titulado **Mapa de Operación Personal**: frentes, cómo se organiza hoy, metas, ritmo, tono y cuánto puede proponer el asistente sin que se lo pidan. Después emití una única tarjeta con `propose_onboarding_commit`. No escribas las notas finales ni los archivos de configuración a mano. Si rechaza la tarjeta, seguí la entrevista con el mismo borrador.

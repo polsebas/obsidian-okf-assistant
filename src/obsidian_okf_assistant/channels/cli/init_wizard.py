@@ -113,40 +113,52 @@ def run_init_wizard(
     process_env = dict(environ or {})
     existing_text = _read_env(env_path)
     current = _parse_env(existing_text)
-    host = process_env.get("OLLAMA_HOST") or current.get("OLLAMA_HOST") or _DEFAULT_HOST
-    reachable, models = ollama_probe_fn(host)
-    proposal = _propose_models(models)
-    if not reachable:
-        console.print(f"Ollama no respondió en {host}. Se pueden guardar los defaults.")
-    elif not models:
-        console.print("Ollama respondió sin modelos. Se pueden guardar los defaults.")
-    else:
-        listed = ", ".join(models)
-        console.print(f"Modelos en Ollama: {listed}")
-    console.print(
-        "Propuesta: "
-        f"router={proposal[0]} primary={proposal[1]} heavy={proposal[2]}"
-    )
-    raw_models = input_fn("Modelos (router,primary,heavy). Vacío acepta la propuesta: ").strip()
-    chosen = proposal if raw_models == "" else _parse_models(raw_models)
-    if chosen is None:
-        console.print("Hacen falta tres modelos separados por coma.")
-        return 1
-
-    uses_obsidian = _yes(input_fn("¿Ya usás Obsidian? [s/N]: "))
-    vault_answer = input_fn("Ruta del vault: ").strip()
-    vault = _vault_path(vault_answer, root, home or Path.home())
-    if uses_obsidian:
+    has_notes = _yes(input_fn("¿Ya tenés una carpeta de notas? [s/N]: "))
+    base_home = home or Path.home()
+    if has_notes:
+        vault = _vault_path(input_fn("¿Dónde está esa carpeta?: ").strip(), root, base_home)
         if not vault.is_dir():
-            console.print("Ese vault no existe. No se modificó nada.")
+            console.print("No encontré esa carpeta. No cambié nada.")
             return 1
         notes, missing = _audit_vault(vault, root / ".assistant")
-        console.print(f"Notas: {notes}. Sin frontmatter: {missing}.")
+        console.print(f"Encontré {notes} notas. {missing} sin clasificar.")
     else:
+        vault = _vault_path("", root, base_home)
         vault.mkdir(parents=True, exist_ok=True)
         (vault / "Inbox").mkdir(exist_ok=True)
         (vault / "_meta").mkdir(exist_ok=True)
-        console.print(f"Carpeta OKF lista en {vault}.")
+        console.print(f"Las notas van a quedar en {vault}.")
+
+    profile = _permission_profile(
+        input_fn(
+            "¿Cuándo pido permiso? "
+            "1 = solo para editar o borrar (recomendado). "
+            "2 = para todo. "
+            "3 = más ágil. "
+            "Enter elige 1: "
+        )
+    )
+    if profile not in _PROFILES:
+        console.print("No entendí esa opción.")
+        return 1
+
+    host = process_env.get("OLLAMA_HOST") or current.get("OLLAMA_HOST") or _DEFAULT_HOST
+    reachable, models = ollama_probe_fn(host)
+    proposal = _propose_models(models)
+    chosen = proposal
+    if not reachable:
+        console.print(f"Ollama no respondió en {host}. Uso los nombres por defecto.")
+    elif not models:
+        console.print("Ollama respondió sin modelos. Uso los nombres por defecto.")
+    if _yes(input_fn("¿Querés elegir los modelos ahora? [s/N]: ")):
+        console.print(f"Voy a usar: {proposal[0]}, {proposal[1]} y {proposal[2]}.")
+        raw_models = input_fn("Tres nombres separados por coma, o Enter para aceptar: ").strip()
+        if raw_models != "":
+            parsed = _parse_models(raw_models)
+            if parsed is None:
+                console.print("Hacen falta tres nombres separados por coma.")
+                return 1
+            chosen = parsed
 
     updates: dict[str, str] = {
         "OKF_VAULT_ROOT": str(vault),
@@ -156,12 +168,10 @@ def run_init_wizard(
         "LLM_MODEL_PRIMARY": chosen[1],
         "LLM_MODEL_HEAVY": chosen[2],
     }
-    if _yes(input_fn("¿Configurar el puente de GitHub Issues? [s/N]: ")):
-        console.print(
-            "Ese repositorio no es lugar para credenciales ni datos confidenciales del vault."
-        )
-        repo = input_fn("Repositorio owner/repo: ").strip()
-        authors = input_fn("Autores de GitHub, separados por coma: ").strip()
+    if _yes(input_fn("¿Conectar GitHub ahora? [s/N]: ")):
+        console.print("Ese repositorio no es lugar para contraseñas ni para datos privados.")
+        repo = input_fn("Usuario y repositorio (usuario/repo): ").strip()
+        authors = input_fn("Quiénes pueden escribir, separados por coma: ").strip()
         if _REPO.fullmatch(repo) is None or not _authors(authors):
             console.print("El repo o los autores no sirven. No se guardó el token.")
             return 1
@@ -180,7 +190,7 @@ def run_init_wizard(
         if "GITHUB_POLL_INTERVAL_SECONDS" not in current:
             updates["GITHUB_POLL_INTERVAL_SECONDS"] = "45"
 
-    if _yes(input_fn("¿Activar el puente de Telegram? [S/n]: "), default=True):
+    if _yes(input_fn("¿Conectar Telegram ahora? [s/N]: ")):
         token = secret_fn("Token del bot de Telegram (no se muestra): ").strip()
         if token == "":
             console.print("Falta el token de Telegram. No se escribió .env.")
@@ -195,19 +205,10 @@ def run_init_wizard(
             console.print("No se pudo verificar el bot.")
         updates["TELEGRAM_BOT_TOKEN"] = token
         updates["TELEGRAM_ALLOWED_USER_IDS"] = normalized
-
-    profile = input_fn("Perfil de gobernanza [conservative/strict/agile]: ").strip().casefold()
-    if profile == "":
-        profile = "conservative"
-    if profile not in _PROFILES:
-        console.print("Perfil desconocido.")
-        return 1
     assistant = root / ".assistant"
     assistant.mkdir(parents=True, exist_ok=True)
     governance = assistant / "governance.yaml"
-    if not governance.is_file() or _yes(
-        input_fn("¿Reemplazar .assistant/governance.yaml? [s/N]: ")
-    ):
+    if not governance.is_file() or _yes(input_fn("¿Reemplazar el archivo de permisos? [s/N]: ")):
         _atomic_write(governance, _governance_yaml(profile).encode("utf-8"), 0o644)
 
     _atomic_write(env_path, _merge_env(existing_text, updates).encode("utf-8"), 0o600)
@@ -227,6 +228,17 @@ def run_init_wizard(
         f"Estado: {status.value}."
     )
     return 0
+
+
+def _permission_profile(raw: str) -> str:
+    cleaned = raw.strip().casefold()
+    if cleaned in {"", "1", "conservative"} or "editar" in cleaned or "borrar" in cleaned:
+        return "conservative"
+    if cleaned in {"2", "strict"} or cleaned == "todo" or "para todo" in cleaned:
+        return "strict"
+    if cleaned in {"3", "agile", "ágil"} or "ágil" in cleaned or "agil" in cleaned:
+        return "agile"
+    return ""
 
 
 def _propose_models(available: tuple[str, ...]) -> tuple[str, str, str]:

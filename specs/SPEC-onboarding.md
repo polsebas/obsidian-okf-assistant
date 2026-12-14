@@ -54,6 +54,8 @@ tests/agent/test_onboarding_runtime.py
 
 `OperationalRigidity`: `chaotic`, `semi_structured`, `rigid`.
 
+`ProactivityLevel`: `reactive` (default), `gentle`, `accountability`.
+
 Un bloque está completo solo si tiene sus campos obligatorios:
 
 | Bloque | Obligatorio |
@@ -62,7 +64,7 @@ Un bloque está completo solo si tiene sus campos obligatorios:
 | `methodology` | `rigidity` |
 | `goals` | al menos una meta con `slug` y `statement` |
 | `routines` | `cadence` |
-| `style` | `tone` |
+| `style` | `tone`. `proactivity_level` sale `reactive` si no se elige otro |
 | `governance` | `approval` |
 
 `max_reasks = 2` por bloque. El contador vive en el borrador, no en el prompt estático.
@@ -108,7 +110,13 @@ Mientras el estado es `INTERVIEW_IN_PROGRESS` o `AWAITING_CONFIRMATION`, el bloq
 
 ## Skill
 
-`skills/onboarding-interview/SKILL.md` sigue agentskills.io: `name`, `description` y `metadata.version`. El cuerpo usa tono de equipo, recorre los seis bloques, propone un diagnóstico por encima de la madurez actual, extrae datos de otros bloques si aparecen, manda un desvío a `create_inbox_note` sin mover el checkpoint, repregunta como máximo dos veces y cierra con `propose_onboarding_commit`.
+`skills/onboarding-interview/SKILL.md` sigue agentskills.io: `name`, `description` y `metadata.version`. El cuerpo usa tono de equipo y recorre los seis bloques. Desde el primer mensaje invita a un audio corto o a texto libre, y antes de avanzar o repreguntar devuelve en una o dos frases lo que entendió. El diagnóstico pregunta, en lenguaje cotidiano, cómo se organiza hoy cada frente (cuaderno, chat, planilla, correo, de memoria) y propone una capa más simple sin nombrar ni imponer una herramienta. Los ejemplos de metas cubren empleo, trabajo independiente, estudio, casa y proyecto propio; un orden operativo simple cierra el bloque sin repregunta. El estilo guarda `tone` y `proactivity_level` (`reactive` por defecto: no escribe ni sugiere nada que no le pidan). Los términos `vault`, `slug`, `frontmatter`, `Inbox/`, `scope` y `YAML` quedan para las tools y no se dicen en la conversación. Extrae datos de otros bloques si aparecen, manda un desvío a `create_inbox_note` sin mover el checkpoint y repregunta como máximo dos veces. El cierre es un resumen titulado Mapa de Operación Personal y una sola llamada a `propose_onboarding_commit`.
+
+## Lenguaje del init
+
+`assistant init` habla en castellano cotidiano. No nombra Obsidian, vault, frontmatter ni los nombres internos de modelos o de perfiles. Primero pregunta si ya hay una carpeta de notas; si no, crea `~/assistant-notes`. El permiso se elige con frases de todos los días y se guarda como `conservative`, `strict` o `agile`. Modelos, GitHub y Telegram quedan al final, cada uno con default "ahora no" (`[s/N]`). La escritura de `.env` sigue atómica en `0600`, el rerun es idempotente, `--reset-interview` vuelve a `INFRA_READY` y ningún token se imprime.
+
+Al compilar, `proactivity_level` queda en `_meta/profile.md` (estilo y límites de interacción), en `.assistant/assistant.yaml` junto a `tone`, `language` y `verbosity`, y como `USER_PREFERENCE`. Si es `reactive`, el texto dice que no escribe ni ofrece nada por iniciativa propia, salvo un pedido o un recordatorio explícito.
 
 ## Tools
 

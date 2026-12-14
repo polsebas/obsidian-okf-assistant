@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
+import yaml
+
 from obsidian_okf_assistant.agent.models import RuntimeConfig, TurnOrigin, TurnRequest
 from obsidian_okf_assistant.agent.onboarding import (
     DomainProfile,
@@ -158,6 +160,15 @@ def test_the_batch_card_writes_only_after_approval(tmp_path: Path) -> None:
         )
         assert any(item.scope == "trabajo" and "Trabajo" in item.text for item in found.facts)
         assert "ghp_" not in (tmp_path / ".assistant" / "governance.yaml").read_text(encoding="utf-8")
+        profile = (tmp_path / "vault" / "_meta" / "profile.md").read_text(encoding="utf-8")
+        assert "Proactividad: reactive" in profile
+        assert "iniciativa propia" in profile
+        assistant = yaml.safe_load(
+            (tmp_path / ".assistant" / "assistant.yaml").read_text(encoding="utf-8")
+        )
+        assert assistant["proactivity_level"] == "reactive"
+        assert assistant["tone"] == "directo"
+        assert assistant["verbosity"] == "media"
     finally:
         _close(runtime)
 

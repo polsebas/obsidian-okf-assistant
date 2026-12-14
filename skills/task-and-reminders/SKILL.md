@@ -5,7 +5,7 @@ description: >-
   persona pide anotar, listar o completar una tarea, o cuando pide
   explícitamente que le avisen en un horario.
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   author: obsidian-okf-assistant
 ---
 
@@ -15,7 +15,7 @@ Cargá esta skill cuando haya que anotar un pendiente, ver la lista, darlo por h
 
 ## Pendientes
 
-- `add_task(title, scope, notes)` crea uno. El `scope` es el ámbito de la persona (`work`, `personal`, u otro que ya use).
+- `add_task(title, scope, notes)` crea uno. El `scope` es el ámbito de la persona: `trabajo`, `casa`, `estudio`, `proyecto-propio`, u otro que ya use.
 - `list_tasks(scope)` muestra los de ese ámbito. Sin scope, muestra todos.
 - `complete_task(task_id)` lo marca hecho.
 
