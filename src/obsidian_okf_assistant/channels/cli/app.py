@@ -194,11 +194,14 @@ def build_runtime(settings: CLISettings, args: argparse.Namespace) -> AssistantR
         config=RuntimeConfig(
             approval_ttl_seconds=settings.approval_ttl_seconds,
             max_autonomous_turns=settings.max_autonomous_turns,
+            provider=settings.provider,
             ollama_host=settings.ollama_host,
             router_model=settings.router_model,
             primary_model=settings.primary_model,
             heavy_model=settings.heavy_model,
             ollama_think=settings.ollama_think,
+            llm_base_url=settings.llm_base_url,
+            llm_api_key=settings.llm_api_key,
         ),
         session_id=str(getattr(args, "session_id", "cli-default")),
     )

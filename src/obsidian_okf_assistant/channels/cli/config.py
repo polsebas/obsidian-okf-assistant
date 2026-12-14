@@ -8,7 +8,7 @@ from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 _ASSIGNMENT = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
@@ -32,6 +32,9 @@ class CLISettings(BaseModel):
     approval_ttl_seconds: int = 86400
     max_autonomous_turns: int = 3
     ollama_think: bool = False
+    provider: str = "ollama"
+    llm_base_url: str | None = None
+    llm_api_key: str | None = Field(default=None, repr=False)
 
     @classmethod
     def load(cls, *, cwd: Path, base: Mapping[str, str] | None = None) -> CLISettings:
@@ -59,6 +62,9 @@ class CLISettings(BaseModel):
                     "MAX_AUTONOMOUS_TURNS",
                 ),
                 ollama_think=_as_bool(merged.get("OLLAMA_THINK"), default=False),
+                provider=_provider(merged),
+                llm_base_url=_llm_base_url(merged),
+                llm_api_key=_llm_api_key(merged),
             )
         except ValidationError as exc:
             raise CLIConfigError("CLISettings inválido") from exc
@@ -155,6 +161,9 @@ def _yaml_environ(name: str, data: dict[str, object]) -> dict[str, str]:
     found: dict[str, str] = {}
     if name == "assistant.yaml":
         _put(found, "OLLAMA_HOST", data.get("ollama_host"))
+        _put(found, "LLM_PROVIDER", data.get("llm_provider"))
+        _put(found, "LLM_BASE_URL", data.get("llm_base_url"))
+        _put(found, "LLM_API_KEY", data.get("llm_api_key"))
         _put(found, "LLM_MODEL_ROUTER", data.get("router_model"))
         _put(found, "LLM_MODEL_PRIMARY", data.get("primary_model"))
         _put(found, "LLM_MODEL_HEAVY", data.get("heavy_model"))
@@ -175,6 +184,38 @@ def _yaml_environ(name: str, data: dict[str, object]) -> dict[str, str]:
 def _put(target: dict[str, str], key: str, value: object) -> None:
     if isinstance(value, str) and value.strip() and key not in target:
         target[key] = value.strip()
+
+
+_OPENAI_LIKE = frozenset({"openai_like", "lemonade"})
+
+
+def _provider(merged: Mapping[str, str]) -> str:
+    raw = merged.get("LLM_PROVIDER", "ollama").strip()
+    chosen = raw if raw else "ollama"
+    if chosen != "ollama" and chosen not in _OPENAI_LIKE:
+        raise CLIConfigError(f"LLM_PROVIDER inválido: {chosen}")
+    return chosen
+
+
+def _llm_base_url(merged: Mapping[str, str]) -> str:
+    provider = _provider(merged)
+    explicit = merged.get("LLM_BASE_URL", "").strip()
+    if provider == "ollama":
+        if explicit:
+            return explicit
+        host = merged.get("OLLAMA_HOST", "").strip()
+        return host or "http://127.0.0.1:11434"
+    if not explicit:
+        raise CLIConfigError("falta LLM_BASE_URL")
+    return explicit
+
+
+def _llm_api_key(merged: Mapping[str, str]) -> str | None:
+    provider = _provider(merged)
+    raw = merged.get("LLM_API_KEY", "").strip()
+    if provider == "ollama":
+        return raw or None
+    return raw or "not-provided"
 
 
 def _as_bool(value: str | None, *, default: bool) -> bool:

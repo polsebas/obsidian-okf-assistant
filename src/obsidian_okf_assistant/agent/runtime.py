@@ -309,8 +309,10 @@ def _default_model(config: RuntimeConfig) -> object:
         ModelSpec(
             provider=config.provider,
             model_id=config.primary_model,
-            host=config.ollama_host,
+            host=config.llm_base_url or config.ollama_host,
             think=config.ollama_think,
+            base_url=config.llm_base_url,
+            api_key=config.llm_api_key,
         )
     )
 

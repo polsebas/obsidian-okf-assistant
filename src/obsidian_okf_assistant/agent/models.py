@@ -218,3 +218,5 @@ class RuntimeConfig(BaseModel):
     primary_model: str = "qwen3.5:9b"
     heavy_model: str = "qwen3.5:14b"
     ollama_think: bool = False
+    llm_base_url: str | None = None
+    llm_api_key: str | None = Field(default=None, repr=False)

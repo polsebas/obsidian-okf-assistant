@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import sys
+import types
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 
 from obsidian_okf_assistant.agent.errors import AgentError, BudgetExceededError
@@ -123,3 +126,142 @@ def test_budget_and_ledger_do_not_open_the_breaker() -> None:
     with pytest.raises(MemoryPersistenceError):
         ladder.execute(ModelTier.ROUTER, operation)
     assert calls == ["router", "router"]
+
+
+def test_openai_like_needs_the_optional_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_import = builtins_import()
+
+    def blocked(name: str, *args: object, **kwargs: object) -> object:
+        if name == "agno.models.openai.like" or name.startswith("agno.models.openai."):
+            raise ImportError("openai ausente")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", blocked)
+    spec = ModelSpec(
+        provider="lemonade",
+        model_id="qwen",
+        host="http://127.0.0.1:13305",
+        base_url="http://127.0.0.1:13305/v1",
+    )
+    with pytest.raises(AgentError, match="uv sync --extra openai"):
+        ModelFactory().build(spec)
+
+
+def test_openai_like_and_lemonade_build_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_fake_openai(monkeypatch)
+    factory = ModelFactory()
+    for provider in ("openai_like", "lemonade"):
+        model = factory.build(
+            ModelSpec(
+                provider=provider,
+                model_id="qwen3.5:9b",
+                host="http://127.0.0.1:13305",
+                base_url="http://127.0.0.1:13305/v1",
+            )
+        )
+        assert type(model).__name__ == "OpenAILike"
+        assert getattr(model, "id", None) == "qwen3.5:9b"
+        assert getattr(model, "base_url", None) == "http://127.0.0.1:13305/v1"
+        assert getattr(model, "api_key", None) == "not-provided"
+        assert getattr(model, "temperature", None) == 0.0
+        params = getattr(model, "request_params", None) or {}
+        assert "think" not in params
+
+
+def test_timeout_and_502_open_the_breaker_and_400_does_not() -> None:
+    factory = ModelFactory()
+    factory.register("fake", lambda spec: spec.model_id)
+    ladder = _ladder(factory, [_START])
+
+    def timed_out(model: object) -> str:
+        if model == "router":
+            raise httpx.TimeoutException("tardó")
+        return "ok"
+
+    assert ladder.execute(ModelTier.ROUTER, timed_out) == "ok"
+    assert ladder.is_open(ModelTier.ROUTER)
+
+    upstream = _ladder(factory, [_START])
+
+    def unavailable(model: object) -> str:
+        if model == "router":
+            raise _HttpError(502)
+        return "ok"
+
+    assert upstream.execute(ModelTier.ROUTER, unavailable) == "ok"
+    assert upstream.is_open(ModelTier.ROUTER)
+
+    fresh = _ladder(factory, [_START])
+
+    def bad_request(model: object) -> str:
+        del model
+        raise _HttpError(400)
+
+    with pytest.raises(_HttpError):
+        fresh.execute(ModelTier.PRIMARY, bad_request)
+    assert fresh.is_open(ModelTier.PRIMARY) is False
+
+    guarded = _ladder(factory, [_START])
+    with pytest.raises(BudgetExceededError):
+        guarded.execute(ModelTier.ROUTER, lambda model: str(model), guard=_budget)
+    assert guarded.is_open(ModelTier.ROUTER) is False
+
+    def ledger(model: object) -> str:
+        del model
+        raise MemoryPersistenceError("ledger")
+
+    with pytest.raises(MemoryPersistenceError):
+        guarded.execute(ModelTier.HEAVY, ledger)
+    assert guarded.is_open(ModelTier.HEAVY) is False
+
+
+def _budget() -> None:
+    raise BudgetExceededError("presupuesto")
+
+
+def builtins_import() -> object:
+    import builtins
+
+    return builtins.__import__
+
+
+def _install_fake_openai(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in list(sys.modules):
+        if name == "agno.models.openai" or name.startswith("agno.models.openai."):
+            monkeypatch.delitem(sys.modules, name, raising=False)
+
+    def install(name: str) -> types.ModuleType:
+        module = types.ModuleType(name)
+        monkeypatch.setitem(sys.modules, name, module)
+        return module
+
+    openai = install("openai")
+    types_mod = install("openai.types")
+    chat = install("openai.types.chat")
+    chunk = install("openai.types.chat.chat_completion_chunk")
+    responses = install("openai.types.responses")
+    for module in (openai, types_mod, chat, chunk, responses):
+        module.__dict__.update({key: type(key, (), {}) for key in _OPENAI_NAMES})
+    openai.types = types_mod
+    types_mod.chat = chat
+    chat.chat_completion_chunk = chunk
+    types_mod.responses = responses
+
+
+_OPENAI_NAMES = (
+    "APIConnectionError",
+    "APIStatusError",
+    "AsyncOpenAI",
+    "ChatCompletion",
+    "ChatCompletionAudio",
+    "ChatCompletionChunk",
+    "ChoiceDelta",
+    "ChoiceDeltaToolCall",
+    "CompletionUsage",
+    "OpenAI",
+    "RateLimitError",
+    "Response",
+    "ResponseReasoningItem",
+    "ResponseStreamEvent",
+    "ResponseUsage",
+)

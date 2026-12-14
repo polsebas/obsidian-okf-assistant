@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Protocol, TypeVar, cast
 
+import httpx
 from pydantic import BaseModel, ConfigDict
 
 from obsidian_okf_assistant.agent.errors import AgentError, BudgetExceededError
@@ -33,6 +34,8 @@ class ModelSpec(BaseModel):
     model_id: str
     host: str
     think: bool = False
+    base_url: str | None = None
+    api_key: str | None = None
 
 
 class ModelFactory:
@@ -41,6 +44,8 @@ class ModelFactory:
     def __init__(self) -> None:
         self._builders: dict[str, Callable[[ModelSpec], object]] = {}
         self.register("ollama", _build_ollama)
+        self.register("openai_like", _build_openai_like)
+        self.register("lemonade", _build_openai_like)
 
     def register(self, provider: str, builder: Callable[[ModelSpec], object]) -> None:
         self._builders[provider] = builder
@@ -131,6 +136,25 @@ def _build_ollama(spec: ModelSpec) -> object:
     )
 
 
+def _build_openai_like(spec: ModelSpec) -> object:
+    """Servidor OpenAI-compatible. No manda ``think`` ni ``extra_body``."""
+    try:
+        from agno.models.openai.like import OpenAILike
+    except ImportError as exc:
+        raise AgentError(
+            f"El proveedor '{spec.provider}' requiere el extra openai. "
+            "Instálalo con: uv sync --extra openai"
+        ) from exc
+    if spec.base_url is None or spec.base_url.strip() == "":
+        raise AgentError(f"falta base_url para {spec.provider}")
+    return OpenAILike(
+        id=spec.model_id,
+        base_url=spec.base_url,
+        api_key=spec.api_key or "not-provided",
+        temperature=0.0,
+    )
+
+
 def _ollama_class() -> type[object]:
     """Carga ``Ollama`` sin el adapter de OpenAI que el ``__init__`` del paquete arrastra."""
     import sys
@@ -156,7 +180,7 @@ def _chain(tier: ModelTier) -> tuple[ModelTier, ...]:
 
 
 def _is_technical(exc: BaseException) -> bool:
-    if isinstance(exc, (TimeoutError, ConnectionError)):
+    if isinstance(exc, (TimeoutError, ConnectionError, httpx.TimeoutException)):
         return True
     status = getattr(exc, "status_code", None)
     return isinstance(status, int) and 500 <= status <= 599
