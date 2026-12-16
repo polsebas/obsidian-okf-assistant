@@ -84,7 +84,10 @@ def test_models_are_frozen() -> None:
 
 
 def test_memgraphrag_core_has_no_chroma_stack() -> None:
-    for name in ("chromadb", "onnxruntime", "sentence_transformers"):
+    forbidden = ["chromadb", "sentence_transformers"]
+    if importlib.util.find_spec("faster_whisper") is None:
+        forbidden.append("onnxruntime")
+    for name in forbidden:
         assert importlib.util.find_spec(name) is None
     vault_memory = GlobalMemoryState(tau=1)
     session_memory = GlobalMemoryState(tau=1)

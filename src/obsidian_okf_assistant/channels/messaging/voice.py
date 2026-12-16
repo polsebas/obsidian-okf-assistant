@@ -7,6 +7,16 @@ import tempfile
 from pathlib import Path
 from typing import Any, Protocol
 
+
+def voice_backend_label() -> str:
+    """Qué hay para transcribir, sin cargar el modelo."""
+    try:
+        import faster_whisper  # noqa: F401
+    except ImportError:
+        return "solo texto"
+    return "faster-whisper disponible"
+
+
 VOICE_EXTRA_HINT = (
     "La voz local no está activa. "
     "Instalá el extra con `uv sync --extra voice` o seguí por texto."

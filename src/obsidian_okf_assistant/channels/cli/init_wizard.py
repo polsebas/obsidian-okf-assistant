@@ -7,6 +7,7 @@ import re
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import httpx
 import yaml
@@ -25,6 +26,9 @@ from obsidian_okf_assistant.vault.repository import VaultRepository
 
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _ASSIGNMENT = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+_ANSI = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+_BOT_TOKEN = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{10,}$")
+_ATTEMPTS = 3
 _DEFAULT_HOST = "http://127.0.0.1:11434"
 _DEFAULT_MODELS = ("qwen3.5:3b", "qwen3.5:9b", "qwen3.5:14b")
 _EMBEDDING_MARKERS = ("embed", "bge-", "mxbai-embed", "nomic-embed", "snowflake-arctic-embed")
@@ -33,6 +37,16 @@ _PROFILES = frozenset({"conservative", "strict", "agile"})
 OllamaProbe = Callable[[str], tuple[bool, tuple[str, ...]]]
 GitHubProbe = Callable[[str, str], bool]
 TelegramProbe = Callable[[str], bool]
+
+if TYPE_CHECKING:
+    from obsidian_okf_assistant.channels.messaging.telegram import (
+        HandshakeReport,
+        HandshakeRequest,
+    )
+
+    TelegramHandshake = Callable[[HandshakeRequest], HandshakeReport]
+else:
+    TelegramHandshake = Callable[..., object]
 
 
 def probe_ollama(host: str) -> tuple[bool, tuple[str, ...]]:
@@ -59,31 +73,37 @@ def probe_ollama(host: str) -> tuple[bool, tuple[str, ...]]:
 
 def probe_github(token: str, repo: str) -> bool:
     """Comprueba el repo. El token no vuelve en el resultado."""
+    cleaned = _clean_secret(token)
+    if cleaned == "" or _REPO.fullmatch(repo.strip()) is None:
+        return False
     try:
         response = httpx.get(
-            f"https://api.github.com/repos/{repo}",
+            f"https://api.github.com/repos/{repo.strip()}",
             headers={
-                "Authorization": f"Bearer {token}",
+                "Authorization": f"Bearer {cleaned}",
                 "Accept": "application/vnd.github+json",
                 "User-Agent": "obsidian-okf-assistant",
                 "X-GitHub-Api-Version": "2022-11-28",
             },
-            timeout=3.0,
+            timeout=10.0,
         )
-    except httpx.HTTPError:
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
         return False
     return response.status_code == 200
 
 
 def probe_telegram(token: str) -> bool:
-    """Comprueba ``getMe``. El token no vuelve en el resultado."""
+    """Comprueba ``getMe``. El token no vuelve en el resultado ni en un error."""
+    cleaned = _clean_secret(token)
+    if cleaned == "":
+        return False
     try:
         response = httpx.get(
-            f"https://api.telegram.org/bot{token}/getMe",
-            timeout=3.0,
+            f"https://api.telegram.org/bot{cleaned}/getMe",
+            timeout=10.0,
             headers={"User-Agent": "obsidian-okf-assistant"},
         )
-    except httpx.HTTPError:
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
         return False
     if response.status_code != 200:
         return False
@@ -103,6 +123,7 @@ def run_init_wizard(
     github_probe_fn: GitHubProbe,
     env_path: Path,
     telegram_probe_fn: TelegramProbe | None = None,
+    telegram_handshake_fn: TelegramHandshake | None = None,
     reset_interview: bool = False,
     cwd: Path | None = None,
     environ: Mapping[str, str] | None = None,
@@ -152,13 +173,10 @@ def run_init_wizard(
         console.print("Ollama respondió sin modelos. Uso los nombres por defecto.")
     if _yes(input_fn("¿Querés elegir los modelos ahora? [s/N]: ")):
         console.print(f"Voy a usar: {proposal[0]}, {proposal[1]} y {proposal[2]}.")
-        raw_models = input_fn("Tres nombres separados por coma, o Enter para aceptar: ").strip()
-        if raw_models != "":
-            parsed = _parse_models(raw_models)
-            if parsed is None:
-                console.print("Hacen falta tres nombres separados por coma.")
-                return 1
-            chosen = parsed
+        picked = _ask_models(input_fn, console, proposal)
+        if picked is None:
+            return 1
+        chosen = picked
 
     updates: dict[str, str] = {
         "OKF_VAULT_ROOT": str(vault),
@@ -175,7 +193,7 @@ def run_init_wizard(
         if _REPO.fullmatch(repo) is None or not _authors(authors):
             console.print("El repo o los autores no sirven. No se guardó el token.")
             return 1
-        token = secret_fn("Token de GitHub (no se muestra): ").strip()
+        token = _clean_secret(secret_fn("Token de GitHub (no se muestra): "))
         if token == "":
             console.print("Falta el token. No se escribió .env.")
             return 1
@@ -191,20 +209,17 @@ def run_init_wizard(
             updates["GITHUB_POLL_INTERVAL_SECONDS"] = "45"
 
     if _yes(input_fn("¿Conectar Telegram ahora? [s/N]: ")):
-        token = secret_fn("Token del bot de Telegram (no se muestra): ").strip()
-        if token == "":
-            console.print("Falta el token de Telegram. No se escribió .env.")
+        assistant_dir = root / ".assistant"
+        assistant_dir.mkdir(parents=True, exist_ok=True)
+        checker = _telegram_checker(
+            telegram_probe_fn,
+            telegram_handshake_fn,
+            assistant_dir / "messaging.sqlite3",
+        )
+        telegram = _ask_telegram(console, input_fn, secret_fn, checker)
+        if telegram is None:
             return 1
-        raw_ids = input_fn("IDs de Telegram, separados por coma: ").strip()
-        normalized = _telegram_user_ids(raw_ids)
-        if normalized is None:
-            console.print("Los IDs tienen que ser enteros positivos. No se guardó el token.")
-            return 1
-        checker = telegram_probe_fn or probe_telegram
-        if _yes(input_fn("¿Probar la conexión con Telegram? [s/N]: ")) and not checker(token):
-            console.print("No se pudo verificar el bot.")
-        updates["TELEGRAM_BOT_TOKEN"] = token
-        updates["TELEGRAM_ALLOWED_USER_IDS"] = normalized
+        updates.update(telegram)
     assistant = root / ".assistant"
     assistant.mkdir(parents=True, exist_ok=True)
     governance = assistant / "governance.yaml"
@@ -228,6 +243,217 @@ def run_init_wizard(
         f"Estado: {status.value}."
     )
     return 0
+
+
+def _clean_secret(raw: str) -> str:
+    """Saca escapes de pegado y caracteres que no pueden ir en una URL."""
+    text = _ANSI.sub("", raw.replace("\x00", ""))
+    return "".join(char for char in text if char.isprintable()).strip()
+
+
+def _ask_models(
+    input_fn: Callable[[str], str],
+    console: Console,
+    proposal: tuple[str, str, str],
+) -> tuple[str, str, str] | None:
+    for _attempt in range(_ATTEMPTS):
+        raw_models = input_fn("Tres nombres separados por coma, o Enter para aceptar: ").strip()
+        if raw_models == "":
+            return proposal
+        parsed = _parse_models(raw_models)
+        if parsed is not None:
+            return parsed
+        console.print(
+            "Hacen falta tres nombres separados por coma. "
+            "Podés escribirlos de nuevo, o Enter para usar los que propuse."
+        )
+    console.print("No quedaron tres nombres. No se escribió .env.")
+    return None
+
+
+def _telegram_checker(
+    probe: TelegramProbe | None,
+    handshake: TelegramHandshake | None,
+    store_path: Path,
+) -> TelegramHandshake:
+    if handshake is not None:
+        return handshake
+    if probe is not None:
+        return _probe_as_handshake(probe)
+
+    def live(request: HandshakeRequest) -> HandshakeReport:
+        from obsidian_okf_assistant.channels.messaging.telegram import execute_handshake
+
+        return execute_handshake(request, store_path)
+
+    return live
+
+
+def _probe_as_handshake(probe: TelegramProbe) -> TelegramHandshake:
+    def wrapped(request: HandshakeRequest) -> HandshakeReport:
+        from obsidian_okf_assistant.channels.messaging.telegram import HandshakeReport
+
+        try:
+            ok = probe(request.token) is True
+        except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
+            ok = False
+        detected = request.expected_user_ids[0] if request.expected_user_ids else None
+        return HandshakeReport(ok=ok, detected_user_id=detected)
+
+    return wrapped
+
+
+def _ask_telegram(
+    console: Console,
+    input_fn: Callable[[str], str],
+    secret_fn: Callable[[str], str],
+    checker: TelegramHandshake,
+) -> dict[str, str] | None:
+    """Pide token y números. Si algo falla, deja corregir. Nunca imprime el token."""
+    console.print(
+        "Pegá el token que te dio BotFather. "
+        "El número es el tuyo: podés dejarlo vacío y mandar un mensaje de prueba."
+    )
+    for _attempt in range(_ATTEMPTS):
+        token = _clean_secret(secret_fn("Token del bot de Telegram (no se muestra): "))
+        if token == "":
+            console.print("Falta el token de Telegram. No se escribió .env.")
+            return None
+        if _BOT_TOKEN.fullmatch(token) is None:
+            console.print(
+                "Ese token no tiene la forma de BotFather: números, dos puntos y una clave. "
+                "Volvé a pegarlo, sin espacios ni texto de más."
+            )
+            continue
+        normalized = _ask_telegram_ids(console, input_fn)
+        if normalized is None:
+            return None
+        if not _yes(input_fn("¿Probar la conexión con Telegram? [s/N]: ")):
+            if normalized == "":
+                console.print("Sin tu número no puedo guardar Telegram. Probá la conexión o escribilo.")
+                continue
+            return _telegram_updates(token, normalized)
+        saved = _confirm_telegram(console, input_fn, checker, token, normalized)
+        if saved is None:
+            continue
+        if saved == "":
+            console.print("Sigo sin conectar Telegram.")
+            return {}
+        return _telegram_updates(token, saved)
+    console.print("No pude dejar Telegram listo. No se escribió .env.")
+    return None
+
+
+def _confirm_telegram(
+    console: Console,
+    input_fn: Callable[[str], str],
+    checker: TelegramHandshake,
+    token: str,
+    normalized: str,
+) -> str | None:
+    """None reintenta. Cadena vacía saltea. Otra cadena es la lista a guardar."""
+    from obsidian_okf_assistant.channels.messaging.formatting import sanitize_secret
+
+    expected = _id_tuple(normalized)
+    report = _checked(checker, token, expected, clear_webhook=False)
+    if report.webhook_url and not report.webhook_cleared:
+        shown = sanitize_secret(report.webhook_url, token)
+        console.print(
+            "Hay un webhook activo "
+            f"({shown}). Mientras exista, el puente no recibe mensajes."
+        )
+        if _yes(input_fn("¿Saco el webhook activo? [s/N]: ")):
+            report = _checked(checker, token, expected, clear_webhook=True)
+    if report.mismatch and report.detected_user_id is not None:
+        console.print(
+            f"El mensaje llegó del número {report.detected_user_id}, que no está en la lista."
+        )
+        if _yes(input_fn("¿Guardo el número que llegó? [S/n]: "), default=True):
+            console.print("El bot respondió. La conexión está bien.")
+            return str(report.detected_user_id)
+    elif report.ok:
+        if normalized == "" and report.detected_user_id is not None:
+            console.print(f"Anoté tu número {report.detected_user_id}.")
+            console.print("El bot respondió. La conexión está bien.")
+            return str(report.detected_user_id)
+        if normalized == "":
+            console.print("No llegó tu número. Escribilo o mandá el mensaje de prueba otra vez.")
+            return None
+        console.print("El bot respondió. La conexión está bien.")
+        return normalized
+    console.print(
+        "No se pudo verificar el bot. Puede ser la red, el token o que nadie haya escrito todavía."
+    )
+    choice = input_fn("1 = probar de nuevo, 2 = corregir los datos, Enter = guardar igual: ")
+    choice = choice.strip().casefold()
+    if choice in {"", "3", "guardar", "guardar igual"}:
+        if normalized == "":
+            console.print("Sin tu número no guardo Telegram.")
+            return ""
+        return normalized
+    if choice in {"4", "no", "saltear", "seguir"}:
+        return ""
+    return None
+
+
+def _checked(
+    checker: TelegramHandshake,
+    token: str,
+    expected: tuple[int, ...],
+    *,
+    clear_webhook: bool,
+) -> HandshakeReport:
+    from obsidian_okf_assistant.channels.messaging.telegram import (
+        HandshakeReport,
+        HandshakeRequest,
+    )
+
+    try:
+        return checker(
+            HandshakeRequest(
+                token=token,
+                expected_user_ids=expected,
+                clear_webhook=clear_webhook,
+                timeout_seconds=30,
+                roundtrip=True,
+            )
+        )
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
+        return HandshakeReport(ok=False, detail="no se pudo verificar")
+
+
+def _id_tuple(raw: str) -> tuple[int, ...]:
+    if raw == "":
+        return ()
+    return tuple(int(part) for part in raw.split(",") if part)
+
+
+def _ask_telegram_ids(console: Console, input_fn: Callable[[str], str]) -> str | None:
+    for _attempt in range(_ATTEMPTS):
+        raw_ids = input_fn(
+            "IDs de Telegram, separados por coma. Enter vacío los detecta en la prueba: "
+        ).strip()
+        if raw_ids == "":
+            return ""
+        normalized = _telegram_user_ids(raw_ids)
+        if normalized is not None:
+            return normalized
+        if "@" in raw_ids:
+            console.print(
+                "Eso es un nombre, no tu número. "
+                "Tiene que ser solo dígitos, por ejemplo 8782699915. "
+                "En Telegram, @userinfobot te lo dice."
+            )
+        else:
+            console.print(
+                "Cada número tiene que ser un entero positivo, separado por coma si hay más de uno."
+            )
+    console.print("Los IDs tienen que ser enteros positivos. No se guardó el token.")
+    return None
+
+
+def _telegram_updates(token: str, user_ids: str) -> dict[str, str]:
+    return {"TELEGRAM_BOT_TOKEN": token, "TELEGRAM_ALLOWED_USER_IDS": user_ids}
 
 
 def _permission_profile(raw: str) -> str:

@@ -26,8 +26,10 @@ from obsidian_okf_assistant.channels.messaging.config import (
 from obsidian_okf_assistant.channels.messaging.inbox_store import SQLiteInboxStore
 from obsidian_okf_assistant.channels.messaging.telegram import (
     ADAPTER,
+    CONFIRMATION_TEXT,
     TelegramBridge,
     TelegramBridgeError,
+    run_telegram_handshake,
 )
 from obsidian_okf_assistant.channels.messaging.voice import (
     VoiceTranscriptionError,
@@ -816,6 +818,123 @@ def _callback(update_id: int, callback_id: str, data: str, user_id: int) -> dict
             },
         },
     }
+
+
+def test_handshake_reports_and_clears_an_active_webhook(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path.split("/")[-1])
+        if request.url.path.endswith("/getMe"):
+            return httpx.Response(200, json={"ok": True, "result": {"id": 7, "username": "okf_bot"}})
+        if request.url.path.endswith("/getWebhookInfo"):
+            return httpx.Response(200, json={"ok": True, "result": {"url": "https://example.test/hook"}})
+        if request.url.path.endswith("/deleteWebhook"):
+            body = json.loads(request.content.decode("utf-8"))
+            assert body == {"drop_pending_updates": False}
+            return httpx.Response(200, json={"ok": True, "result": True})
+        return httpx.Response(404, text=TOKEN)
+
+    store = SQLiteInboxStore(tmp_path / "messaging.sqlite3")
+    client = httpx.Client(transport=httpx.MockTransport(handler), base_url="https://api.telegram.org")
+    try:
+        blocked = run_telegram_handshake(
+            token=TOKEN,
+            store=store,
+            client=client,
+            roundtrip=False,
+        )
+        assert blocked.ok is False
+        assert blocked.webhook_url == "https://example.test/hook"
+        assert "deleteWebhook" not in calls
+        cleared = run_telegram_handshake(
+            token=TOKEN,
+            store=store,
+            client=client,
+            clear_webhook=True,
+            roundtrip=False,
+        )
+        assert cleared.ok is True
+        assert cleared.webhook_cleared is True
+        assert cleared.bot_username == "okf_bot"
+        assert "deleteWebhook" in calls
+        assert TOKEN not in "".join(calls)
+    finally:
+        client.close()
+        store.close()
+
+
+def test_handshake_roundtrip_confirms_and_does_not_replay(tmp_path: Path) -> None:
+    sent: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/getMe"):
+            return httpx.Response(200, json={"ok": True, "result": {"id": 7, "username": "okf_bot"}})
+        if request.url.path.endswith("/getWebhookInfo"):
+            return httpx.Response(200, json={"ok": True, "result": {"url": ""}})
+        if request.url.path.endswith("/getUpdates"):
+            if request.url.params.get("offset"):
+                return httpx.Response(200, json={"ok": True, "result": []})
+            return httpx.Response(200, json={"ok": True, "result": [_text(4, 42, "hola")]})
+        if request.url.path.endswith("/sendMessage"):
+            body = json.loads(request.content.decode("utf-8"))
+            sent.append({str(key): value for key, value in body.items()})
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+        return httpx.Response(404, text="no")
+
+    runtime, _model = _runtime(tmp_path, ScriptedModel(script=[{"content": "no"}]))
+    store = SQLiteInboxStore(tmp_path / ".assistant" / "messaging.sqlite3")
+    client = httpx.Client(transport=httpx.MockTransport(handler), base_url="https://api.telegram.org")
+    try:
+        report = run_telegram_handshake(
+            token=TOKEN,
+            store=store,
+            client=client,
+            expected_user_ids=(),
+            timeout_seconds=1,
+        )
+        assert report.ok is True
+        assert report.detected_user_id == 42
+        assert report.chat_id == 42
+        assert sent == [{"chat_id": 42, "text": CONFIRMATION_TEXT}]
+        assert store.get_cursor(ADAPTER) == "5"
+        assert store.is_processed(ADAPTER, "update:4")
+        bridge = TelegramBridge(
+            load_telegram_settings_from_env(
+                cwd=tmp_path,
+                base={"TELEGRAM_BOT_TOKEN": TOKEN, "TELEGRAM_ALLOWED_USER_IDS": "42"},
+            ),
+            runtime,
+            store,
+            client=client,
+            transcriber=None,
+        )
+        assert bridge.poll_once() == 0
+        assert sent == [{"chat_id": 42, "text": CONFIRMATION_TEXT}]
+        assert TOKEN not in json.dumps(sent)
+    finally:
+        client.close()
+        store.close()
+        runtime.memory.close()
+        runtime.store.close()
+
+
+def test_outsider_logs_a_warning_without_the_token(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING)
+    runtime, _model = _runtime(tmp_path, ScriptedModel(script=[]))
+    store = SQLiteInboxStore(tmp_path / ".assistant" / "messaging.sqlite3")
+    api = Api([_text(1, 99, f"hola {TOKEN}")])
+    bridge, client = _open(tmp_path, runtime, store, api, None)
+    try:
+        assert bridge.poll_once() == 1
+    finally:
+        _close(runtime, store, bridge, client)
+    assert "ignorado message user_id=99" in caplog.text
+    assert TOKEN not in caplog.text
+    assert f"/bot{TOKEN}/" not in caplog.text
 
 
 def _close(

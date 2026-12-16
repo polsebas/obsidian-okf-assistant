@@ -116,6 +116,8 @@ Mientras el estado es `INTERVIEW_IN_PROGRESS` o `AWAITING_CONFIRMATION`, el bloq
 
 `assistant init` habla en castellano cotidiano. No nombra Obsidian, vault, frontmatter ni los nombres internos de modelos o de perfiles. Primero pregunta si ya hay una carpeta de notas; si no, crea `~/assistant-notes`. El permiso se elige con frases de todos los días y se guarda como `conservative`, `strict` o `agile`. Modelos, GitHub y Telegram quedan al final, cada uno con default "ahora no" (`[s/N]`). La escritura de `.env` sigue atómica en `0600`, el rerun es idempotente, `--reset-interview` vuelve a `INFRA_READY` y ningún token se imprime.
 
+Si se activa Telegram, el número puede quedar vacío para detectarlo en la prueba. Esa prueba es la misma que `uv run assistant telegram-check`: `getMe`, `getWebhookInfo` (y `deleteWebhook` con `drop_pending_updates=false` si se pide sacar el webhook), espera de un mensaje real, `sendMessage` de confirmación y avance del cursor en `SQLiteInboxStore` para no reprocesar ese mensaje. Si el `from.id` no está en la lista, el asistente ofrece guardar el número detectado. El `.env` sigue en `0600` y el token no se imprime. El puente, al arrancar, loguea en consola el adaptador y descarta con `WARNING` un `user_id` fuera de la allowlist, sin filtrar el token. El detalle está en `specs/SPEC-telegram-bridge.md`.
+
 Al compilar, `proactivity_level` queda en `_meta/profile.md` (estilo y límites de interacción), en `.assistant/assistant.yaml` junto a `tone`, `language` y `verbosity`, y como `USER_PREFERENCE`. Si es `reactive`, el texto dice que no escribe ni ofrece nada por iniciativa propia, salvo un pedido o un recordatorio explícito.
 
 ## Tools

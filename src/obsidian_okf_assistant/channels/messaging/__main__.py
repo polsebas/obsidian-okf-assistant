@@ -33,7 +33,10 @@ from obsidian_okf_assistant.channels.messaging.telegram import (
     TelegramBridge,
     TelegramBridgeError,
 )
-from obsidian_okf_assistant.channels.messaging.voice import FasterWhisperTranscriber
+from obsidian_okf_assistant.channels.messaging.voice import (
+    FasterWhisperTranscriber,
+    voice_backend_label,
+)
 
 _LOG = logging.getLogger("obsidian_okf_assistant.channels.messaging")
 _POLL_ERRORS = (
@@ -171,6 +174,7 @@ def main(
 ) -> int:
     parser = argparse.ArgumentParser(prog="python -m obsidian_okf_assistant.channels.messaging")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--debug", action="store_true")
     parser.add_argument(
         "--adapter",
         choices=("github", "telegram", "all"),
@@ -183,6 +187,11 @@ def main(
         code = exc.code
         return code if isinstance(code, int) else 1
     root = cwd or Path.cwd()
+    secrets = _secrets_from_environ(environ)
+    configure_messaging_logs(
+        logging.DEBUG if bool(args.debug) else logging.INFO,
+        secrets,
+    )
     chosen = _choose_adapter(args.adapter if isinstance(args.adapter, str) else None, root, environ)
     try:
         cli = CLISettings.load(cwd=root, base=environ)
@@ -216,6 +225,12 @@ def _run_github(
     | None,
 ) -> int:
     settings = GitHubBridgeSettings.load(cwd=root, base=environ)
+    _log_banner(
+        adapters="github",
+        poll_timeout=settings.poll_interval_seconds,
+        allowlist=0,
+        vault=cli.vault_root,
+    )
     factory = opener or _open
     runtime, store, bridge = factory(settings, cli)
     try:
@@ -244,6 +259,12 @@ def _run_telegram(
     | None,
 ) -> int:
     settings = load_telegram_settings_from_env(cwd=root, base=environ)
+    _log_banner(
+        adapters="telegram",
+        poll_timeout=settings.poll_timeout_seconds,
+        allowlist=len(settings.allowed_user_ids),
+        vault=cli.vault_root,
+    )
     factory = opener or _open_telegram
     runtime, store, bridge = factory(settings, cli)
     try:
@@ -274,6 +295,12 @@ def _run_all(
 ) -> int:
     github_settings = GitHubBridgeSettings.load(cwd=root, base=environ)
     telegram_settings = load_telegram_settings_from_env(cwd=root, base=environ)
+    _log_banner(
+        adapters="github,telegram",
+        poll_timeout=telegram_settings.poll_timeout_seconds,
+        allowlist=len(telegram_settings.allowed_user_ids),
+        vault=cli.vault_root,
+    )
     factory = opener or _open_all
     runtime, store, github, telegram = factory(github_settings, telegram_settings, cli)
     try:
@@ -378,6 +405,76 @@ def _shutdown(runtime: AssistantRuntime, store: SQLiteInboxStore, *bridges: obje
     store.close()
     runtime.memory.close()
     runtime.store.close()
+
+
+class SecretRedactFilter(logging.Filter):
+    """Quita tokens y ``/bot<token>/`` de cualquier logger, incluido httpx."""
+
+    def __init__(self, secrets: tuple[str, ...]) -> None:
+        super().__init__()
+        self.secrets = secrets
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = _redact(record.msg, self.secrets)
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                _redact(arg, self.secrets) if isinstance(arg, str) else arg for arg in record.args
+            )
+        elif isinstance(record.args, dict):
+            record.args = {
+                key: _redact(value, self.secrets) if isinstance(value, str) else value
+                for key, value in record.args.items()
+            }
+        return True
+
+
+def configure_messaging_logs(level: int, secrets: tuple[str, ...]) -> None:
+    """Consola del paquete a INFO (o DEBUG). No baja el nivel global ni el de httpx."""
+    redact = SecretRedactFilter(secrets)
+    package = logging.getLogger("obsidian_okf_assistant")
+    package.setLevel(level)
+    if not any(isinstance(handler, logging.StreamHandler) for handler in package.handlers):
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        handler.setLevel(level)
+        package.addHandler(handler)
+    for name in (
+        "obsidian_okf_assistant",
+        "obsidian_okf_assistant.channels.messaging",
+        "obsidian_okf_assistant.channels.messaging.telegram",
+        "httpx",
+        "httpcore",
+    ):
+        logging.getLogger(name).addFilter(redact)
+
+
+def _secrets_from_environ(environ: Mapping[str, str] | None) -> tuple[str, ...]:
+    if environ is None:
+        return ()
+    found: list[str] = []
+    for key in ("GITHUB_BRIDGE_TOKEN", "TELEGRAM_BOT_TOKEN"):
+        value = environ.get(key, "").strip()
+        if value:
+            found.append(value)
+    return tuple(found)
+
+
+def _log_banner(
+    *,
+    adapters: str,
+    poll_timeout: int,
+    allowlist: int,
+    vault: Path,
+) -> None:
+    _LOG.info(
+        "puente listo adapter=%s poll_timeout=%s allowlist=%s vault=%s voz=%s",
+        adapters,
+        poll_timeout,
+        allowlist,
+        vault,
+        voice_backend_label(),
+    )
 
 
 def _log_config(exc: BaseException, environ: Mapping[str, str] | None) -> None:

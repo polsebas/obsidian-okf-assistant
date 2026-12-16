@@ -105,6 +105,18 @@ La respuesta del turno sale en un mensaje. Cada `ApprovalCard` que queda en `PRE
 
 En el `callback_query` de una persona autorizada se llama siempre a `answerCallbackQuery`. Después se confirma, o se avisa con texto limpio: tarjeta ya usada, tarjeta vencida, conflicto optimista, o el botón `rc:<command_id>` si quedó `UNCERTAIN`. Un segundo click no levanta una excepción. `onboarding_commit` usa el mismo `approve_card` / `reject_card`.
 
+## Handshake y logs
+
+`assistant init` y `uv run assistant telegram-check [--env-file PATH] [--timeout 30] [--clear-webhook]` corren el mismo handshake, sin red en los tests:
+
+1. `getMe` devuelve `@username` y `bot_id`.
+2. `getWebhookInfo`. Si `url` no está vacía, se informa. Con `clear_webhook` se llama a `deleteWebhook` y `drop_pending_updates=false`, para que `getUpdates` deje de chocar con un webhook viejo.
+3. Con ida y vuelta, `getUpdates` espera como máximo el timeout (30 s si no se dice otra cosa) un `message`. Se leen `from.id` y `chat.id`. Si había números esperados y no coinciden, el resultado trae `detected_user_id` para corregir la lista. Se manda `Conexion bidireccional verificada.` por `sendMessage`. El `update_id + 1` queda en `SQLiteInboxStore` (`set_cursor("telegram", ...)` y `mark_processed`) para que el puente no lo tome como un turno.
+
+`TELEGRAM_ALLOWED_USER_IDS` puede quedar vacío hasta esa prueba: el número detectado se escribe en `.env` con modo `0600`. El arranque del puente sigue fail-closed si la lista está vacía.
+
+`python -m obsidian_okf_assistant.channels.messaging` configura logging en consola (`INFO`, o `DEBUG` con `--debug`). Un filtro saca `TELEGRAM_BOT_TOKEN`, `GITHUB_BRIDGE_TOKEN` y `/bot[^/\s]+/` de todos los loggers, incluido `httpx`. Al arrancar se loguea el adaptador, el `poll_timeout`, cuántos `allowed_user_ids` hay, la ruta de notas y si la voz es `faster-whisper` o solo texto. Un `from.id` fuera de la lista, o un `getUpdates` HTTP 409, sale como `WARNING` con el `user_id` numérico. Texto, voz, comando, transcripción, respuesta, tarjeta y recordatorio salen como `INFO` con `user_id`, `chat_id` y `kind`, ya redactados.
+
 ## Errores y secreto
 
 Ningún log, respuesta ni excepción publicada puede contener el token ni el segmento `/bot<token>/`. `sanitize_secret` reemplaza el token literal y cualquier `/bot[^/\s]+/` por redacción.

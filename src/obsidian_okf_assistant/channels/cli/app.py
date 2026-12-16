@@ -6,7 +6,7 @@ import argparse
 import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from rich.console import Console
 
@@ -34,7 +34,6 @@ from obsidian_okf_assistant.channels.cli.config import CLIConfigError, CLISettin
 from obsidian_okf_assistant.channels.cli.init_wizard import (
     probe_github,
     probe_ollama,
-    probe_telegram,
     run_init_wizard,
 )
 from obsidian_okf_assistant.channels.cli.render import (
@@ -53,6 +52,12 @@ from obsidian_okf_assistant.memory.errors import MemoryError
 from obsidian_okf_assistant.memory.models import SyncReport
 from obsidian_okf_assistant.vault.errors import VaultError
 from obsidian_okf_assistant.vault.repository import VaultRepository
+
+if TYPE_CHECKING:
+    from obsidian_okf_assistant.channels.messaging.telegram import (
+        HandshakeReport,
+        HandshakeRequest,
+    )
 
 _ACTOR = "cli-user"
 
@@ -120,6 +125,12 @@ def main(
         except (CLIConfigError, OSError) as exc:
             render_error(output, exc, debug=bool(getattr(args, "debug", False)))
             return 1
+    if args.command == "telegram-check":
+        try:
+            return _telegram_check_command(args, output, root, environ)
+        except (CLIConfigError, OSError) as exc:
+            render_error(output, exc, debug=bool(getattr(args, "debug", False)))
+            return 1
     try:
         settings = CLISettings.load(cwd=root, base=environ)
         settings.validate_paths()
@@ -138,6 +149,13 @@ def build_parser() -> argparse.ArgumentParser:
     init = commands.add_parser("init", help="Prepara carpetas y deja el alta en INFRA_READY")
     init.add_argument("--reset-interview", action="store_true")
     init.add_argument("--env-file", default=None)
+    check = commands.add_parser(
+        "telegram-check",
+        help="Prueba ida y vuelta con Telegram y puede anotar tu número",
+    )
+    check.add_argument("--env-file", default=None)
+    check.add_argument("--timeout", type=int, default=30)
+    check.add_argument("--clear-webhook", action="store_true")
     commands.add_parser("sync", help="Sincroniza el vault con la memoria")
     commands.add_parser("audit", help="Lista notas sin enlaces de entrada")
     commands.add_parser("skills", help="Muestra el catálogo de skills")
@@ -180,6 +198,78 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _telegram_check_command(
+    args: argparse.Namespace,
+    console: Console,
+    cwd: Path,
+    environ: Mapping[str, str] | None,
+    handshake_fn: Callable[[HandshakeRequest], HandshakeReport] | None = None,
+) -> int:
+    """Misma prueba que el alta. No abre el modelo."""
+    from obsidian_okf_assistant.channels.cli.init_wizard import (
+        _atomic_write,
+        _clean_secret,
+        _merge_env,
+        _parse_env,
+        _read_env,
+    )
+    from obsidian_okf_assistant.channels.messaging.telegram import (
+        HandshakeRequest,
+        execute_handshake,
+    )
+
+    env_path = _env_file(args, cwd)
+    merged = dict(os.environ if environ is None else environ)
+    for key, value in _parse_env(_read_env(env_path)).items():
+        merged.setdefault(key, value)
+    token = _clean_secret(merged.get("TELEGRAM_BOT_TOKEN", ""))
+    if token == "":
+        console.print("Falta el token de Telegram en .env.")
+        return 1
+    raw_ids = merged.get("TELEGRAM_ALLOWED_USER_IDS", "")
+    expected = tuple(int(part) for part in raw_ids.split(",") if part.strip().isdigit())
+    timeout = int(args.timeout) if int(args.timeout) > 0 else 30
+    assistant = Path(merged.get("ASSISTANT_DATA_DIR", ".assistant"))
+    if not assistant.is_absolute():
+        assistant = cwd / assistant
+    assistant.mkdir(parents=True, exist_ok=True)
+    store_path = assistant / "messaging.sqlite3"
+    request = HandshakeRequest(
+        token=token,
+        expected_user_ids=expected,
+        clear_webhook=bool(args.clear_webhook),
+        timeout_seconds=timeout,
+        roundtrip=True,
+    )
+    runner = handshake_fn or (lambda item: execute_handshake(item, store_path))
+    report = runner(request)
+    if report.webhook_url and not report.webhook_cleared and not args.clear_webhook:
+        console.print("Hay un webhook activo. Volvé a correr con --clear-webhook para sacarlo.")
+        return 1
+    detected = report.detected_user_id
+    if report.ok and detected is not None and not expected:
+        text = _merge_env(_read_env(env_path), {"TELEGRAM_ALLOWED_USER_IDS": str(detected)})
+        _atomic_write(env_path, text.encode("utf-8"), 0o600)
+        console.print(f"Anoté tu número {detected}.")
+    if report.ok:
+        who = f"@{report.bot_username}" if report.bot_username else "el bot"
+        console.print(f"{who} respondió. La conexión de ida y vuelta está bien.")
+        return 0
+    if report.mismatch and detected is not None:
+        console.print(f"El mensaje llegó del número {detected}, que no está en la lista.")
+    else:
+        console.print("No se pudo verificar el bot.")
+    return 1
+
+
+def _env_file(args: argparse.Namespace, cwd: Path) -> Path:
+    raw = getattr(args, "env_file", None)
+    path = cwd / ".env" if raw is None else Path(str(raw))
+    if not path.is_absolute():
+        return cwd / path
+    return path
+
+
 def _init_command(
     args: argparse.Namespace,
     console: Console,
@@ -199,7 +289,6 @@ def _init_command(
         secret_fn=getpass.getpass,
         ollama_probe_fn=probe_ollama,
         github_probe_fn=probe_github,
-        telegram_probe_fn=probe_telegram,
         env_path=env_path,
         reset_interview=bool(args.reset_interview),
         cwd=cwd,

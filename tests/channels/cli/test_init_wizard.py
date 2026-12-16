@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Callable
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from obsidian_okf_assistant.agent.onboarding import (
     OnboardingStatus,
 )
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
+from obsidian_okf_assistant.channels.cli.app import _telegram_check_command
 from obsidian_okf_assistant.channels.cli.config import (
     CLIConfigError,
     CLISettings,
@@ -28,6 +30,7 @@ from obsidian_okf_assistant.channels.cli.init_wizard import (
     probe_telegram,
     run_init_wizard,
 )
+from obsidian_okf_assistant.channels.messaging.telegram import HandshakeReport, HandshakeRequest
 
 TOKEN = "ghp_super_secret_value"
 
@@ -377,6 +380,79 @@ def test_telegram_step_writes_a_private_env_without_leaking_the_token(tmp_path: 
     assert "0,2" not in kept
 
 
+def test_telegram_retries_a_name_and_strips_paste_noise(tmp_path: Path) -> None:
+    calls = {"ids": 0}
+    base = _answers("notes", telegram="s", telegram_probe="s")
+
+    def answers(prompt: str) -> str:
+        if "IDs de Telegram" in prompt:
+            calls["ids"] += 1
+            return "@Polsebas_bot" if calls["ids"] == 1 else "8782699915"
+        return base(prompt)
+
+    noisy = "123456789:AAH-telegram-secret\x1b[200~"
+    seen: list[str] = []
+    console = Console(record=True, no_color=True, width=120)
+    code = _run(
+        tmp_path,
+        answers,
+        console=console,
+        secret_fn=lambda _prompt: noisy,
+        telegram_probe_fn=lambda value: seen.append(value) or True,
+    )
+    assert code == 0
+    assert seen == ["123456789:AAH-telegram-secret"]
+    text = (tmp_path / ".env").read_text(encoding="utf-8")
+    screen = console.export_text()
+    assert "TELEGRAM_BOT_TOKEN=123456789:AAH-telegram-secret\n" in text
+    assert "TELEGRAM_ALLOWED_USER_IDS=8782699915\n" in text
+    assert "\x1b" not in text
+    assert noisy not in screen
+    assert "123456789:AAH-telegram-secret" not in screen
+    assert "El bot respondió." in screen
+    assert "Eso es un nombre" in screen
+
+
+def test_init_detects_the_user_id_and_telegram_check_can_rerun(tmp_path: Path) -> None:
+    def handshake(request: HandshakeRequest) -> HandshakeReport:
+        assert request.roundtrip is True
+        assert request.token == "123456789:AAH-telegram-secret"
+        return HandshakeReport(
+            ok=True,
+            bot_username="okf_bot",
+            bot_id=7,
+            detected_user_id=8782699915,
+        )
+
+    console = Console(record=True, no_color=True, width=120)
+    code = _run(
+        tmp_path,
+        _answers("notes", telegram="s", telegram_ids="", telegram_probe="s"),
+        console=console,
+        secret_fn=lambda _prompt: "123456789:AAH-telegram-secret",
+        telegram_handshake_fn=handshake,
+    )
+    assert code == 0
+    env = tmp_path / ".env"
+    text = env.read_text(encoding="utf-8")
+    assert "TELEGRAM_ALLOWED_USER_IDS=8782699915\n" in text
+    assert "Anoté tu número 8782699915." in console.export_text()
+    assert "123456789:AAH-telegram-secret" not in console.export_text()
+    assert oct(env.stat().st_mode & 0o777) == "0o600"
+
+    again = Console(record=True, no_color=True, width=120)
+    checked = _telegram_check_command(
+        argparse.Namespace(env_file=str(env), timeout=5, clear_webhook=False),
+        again,
+        tmp_path,
+        {},
+        handshake_fn=handshake,
+    )
+    assert checked == 0
+    assert "okf_bot" in again.export_text()
+    assert "123456789:AAH-telegram-secret" not in again.export_text()
+
+
 def test_probes_and_rejected_answers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def offline(url: str, **_kwargs: object) -> httpx.Response:
         del url
@@ -386,6 +462,8 @@ def test_probes_and_rejected_answers(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert probe_ollama("http://127.0.0.1:11434") == (False, ())
     assert probe_github(TOKEN, "acme/notes") is False
     assert probe_telegram("123:ABC") is False
+    assert probe_telegram("123:ABC\x1b[200~") is False
+    assert probe_telegram("\x1b") is False
 
     def online(url: str, **kwargs: object) -> httpx.Response:
         if "api.telegram.org/bot" in url and url.endswith("/getMe"):
@@ -410,6 +488,7 @@ def test_probes_and_rejected_answers(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert probe_ollama("http://example.test/nolist") == (True, ())
     assert probe_github(TOKEN, "acme/notes") is True
     assert probe_telegram("123:ABC") is True
+    assert probe_telegram("123:ABC\x1b[200~") is True
     assert _run(tmp_path, _answers("notes", models_now="s", models="solo-uno")) == 1
     assert not (tmp_path / ".env").exists()
     assert _run(tmp_path, _answers("ausente", has_notes="s")) == 1
@@ -436,6 +515,7 @@ def _run(
     secret_fn: Callable[[str], str] | None = None,
     github_probe_fn: Callable[[str, str], bool] | None = None,
     telegram_probe_fn: Callable[[str], bool] | None = None,
+    telegram_handshake_fn: Callable[[HandshakeRequest], HandshakeReport] | None = None,
     ollama_probe_fn: Callable[[str], tuple[bool, tuple[str, ...]]] | None = None,
     reset_interview: bool = False,
     environ: dict[str, str] | None = None,
@@ -447,6 +527,7 @@ def _run(
         ollama_probe_fn=ollama_probe_fn or (lambda _host: (False, ())),
         github_probe_fn=github_probe_fn or (lambda _token, _repo: False),
         telegram_probe_fn=telegram_probe_fn or (lambda _token: False),
+        telegram_handshake_fn=telegram_handshake_fn,
         env_path=tmp_path / ".env",
         reset_interview=reset_interview,
         cwd=tmp_path,
@@ -466,6 +547,7 @@ def _answers(
     telegram: str = "n",
     telegram_ids: str = "",
     telegram_probe: str = "n",
+    telegram_next: str = "",
     models_now: str = "n",
     models: str = "",
     profile: str = "",
@@ -484,6 +566,7 @@ def _answers(
         "Telegram ahora": telegram,
         "IDs de Telegram": telegram_ids,
         "con Telegram": telegram_probe,
+        "guardar igual": telegram_next,
         "Reemplazar": replace,
     }
 

@@ -5,8 +5,10 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
+from pydantic import BaseModel, ConfigDict
 
 from obsidian_okf_assistant.agent.errors import (
     AgentError,
@@ -79,6 +81,242 @@ _VOICE_EMPTY = "No pude sacar texto de ese audio. Probá de nuevo o seguí por t
 _DOMAIN = (AgentError, MemoryError, VaultError)
 
 
+CONFIRMATION_TEXT = "Conexion bidireccional verificada."
+
+
+class HandshakeRequest(BaseModel):
+    """Pedido de la prueba. El token no se imprime."""
+
+    model_config = ConfigDict(frozen=True)
+
+    token: str
+    expected_user_ids: tuple[int, ...] = ()
+    clear_webhook: bool = False
+    timeout_seconds: int = 30
+    roundtrip: bool = True
+
+
+class HandshakeReport(BaseModel):
+    """Resultado de getMe, webhook y, si se pide, el ida y vuelta."""
+
+    model_config = ConfigDict(frozen=True)
+
+    ok: bool
+    bot_id: int | None = None
+    bot_username: str = ""
+    webhook_url: str = ""
+    webhook_cleared: bool = False
+    detected_user_id: int | None = None
+    chat_id: int | None = None
+    mismatch: bool = False
+    detail: str = ""
+
+
+def run_telegram_handshake(
+    *,
+    token: str,
+    store: SQLiteInboxStore,
+    client: httpx.Client,
+    expected_user_ids: tuple[int, ...] = (),
+    timeout_seconds: int = 30,
+    clear_webhook: bool = False,
+    roundtrip: bool = True,
+) -> HandshakeReport:
+    """getMe, getWebhookInfo y, si corresponde, un mensaje real de ida y vuelta."""
+    try:
+        me = _api_payload(client, token, "GET", "getMe", timeout=15.0)
+        webhook = _api_payload(client, token, "GET", "getWebhookInfo", timeout=15.0)
+    except TelegramBridgeError as exc:
+        return HandshakeReport(ok=False, detail=str(exc))
+    identity = _mapping(me.get("result")) or {}
+    info = _mapping(webhook.get("result")) or {}
+    username = identity.get("username")
+    bot_id = identity.get("id")
+    url = info.get("url") if isinstance(info.get("url"), str) else ""
+    report_bot_id = bot_id if type(bot_id) is int else None
+    report_username = username if isinstance(username, str) else ""
+    cleared = False
+    if isinstance(url, str) and url != "":
+        if not clear_webhook:
+            return HandshakeReport(
+                ok=False,
+                bot_id=report_bot_id,
+                bot_username=report_username,
+                webhook_url=url,
+                detail="webhook activo",
+            )
+        try:
+            _api_payload(
+                client,
+                token,
+                "POST",
+                "deleteWebhook",
+                json_body={"drop_pending_updates": False},
+                timeout=15.0,
+            )
+        except TelegramBridgeError as exc:
+            return HandshakeReport(
+                ok=False,
+                bot_id=report_bot_id,
+                bot_username=report_username,
+                webhook_url=url,
+                detail=str(exc),
+            )
+        cleared = True
+        url = ""
+    if not roundtrip:
+        return HandshakeReport(
+            ok=True,
+            bot_id=report_bot_id,
+            bot_username=report_username,
+            webhook_cleared=cleared,
+        )
+    wait = max(1, min(timeout_seconds, 50))
+    try:
+        updates = _api_payload(
+            client,
+            token,
+            "GET",
+            "getUpdates",
+            params={"timeout": str(wait)},
+            timeout=float(wait + 10),
+        )
+    except TelegramBridgeError as exc:
+        return HandshakeReport(
+            ok=False,
+            bot_id=report_bot_id,
+            bot_username=report_username,
+            webhook_cleared=cleared,
+            detail=str(exc),
+        )
+    found = _first_message(updates.get("result"))
+    if found is None:
+        return HandshakeReport(
+            ok=False,
+            bot_id=report_bot_id,
+            bot_username=report_username,
+            webhook_cleared=cleared,
+            detail="no llegó ningún mensaje",
+        )
+    update_id, message = found
+    user_id = _user_id(message)
+    chat_id = _chat_id(message)
+    if user_id is None or chat_id is None:
+        return HandshakeReport(
+            ok=False,
+            bot_id=report_bot_id,
+            bot_username=report_username,
+            webhook_cleared=cleared,
+            detail="el mensaje no trae usuario o chat",
+        )
+    mismatch = bool(expected_user_ids) and user_id not in expected_user_ids
+    try:
+        _api_payload(
+            client,
+            token,
+            "POST",
+            "sendMessage",
+            json_body={"chat_id": chat_id, "text": CONFIRMATION_TEXT},
+            timeout=15.0,
+        )
+    except TelegramBridgeError as exc:
+        return HandshakeReport(
+            ok=False,
+            bot_id=report_bot_id,
+            bot_username=report_username,
+            webhook_cleared=cleared,
+            detected_user_id=user_id,
+            chat_id=chat_id,
+            mismatch=mismatch,
+            detail=str(exc),
+        )
+    moment = datetime.now(UTC)
+    store.mark_processed(ADAPTER, f"update:{update_id}", moment)
+    store.set_cursor(ADAPTER, str(update_id + 1), moment)
+    return HandshakeReport(
+        ok=not mismatch,
+        bot_id=report_bot_id,
+        bot_username=report_username,
+        webhook_cleared=cleared,
+        detected_user_id=user_id,
+        chat_id=chat_id,
+        mismatch=mismatch,
+        detail="el número no está en la lista" if mismatch else "",
+    )
+
+
+def execute_handshake(request: HandshakeRequest, store_path: Path) -> HandshakeReport:
+    """Abre el cliente y el inbox, corre la prueba y los cierra."""
+    store = SQLiteInboxStore(store_path)
+    client = httpx.Client(
+        base_url="https://api.telegram.org",
+        timeout=httpx.Timeout(float(request.timeout_seconds + 15)),
+        headers={"User-Agent": "obsidian-okf-assistant"},
+    )
+    try:
+        return run_telegram_handshake(
+            token=request.token,
+            store=store,
+            client=client,
+            expected_user_ids=request.expected_user_ids,
+            timeout_seconds=request.timeout_seconds,
+            clear_webhook=request.clear_webhook,
+            roundtrip=request.roundtrip,
+        )
+    finally:
+        client.close()
+        store.close()
+
+
+def _api_payload(
+    client: httpx.Client,
+    token: str,
+    method: str,
+    name: str,
+    *,
+    params: dict[str, str] | None = None,
+    json_body: dict[str, object] | None = None,
+    timeout: float,
+) -> dict[str, object]:
+    path = f"/bot{token}/{name}"
+    try:
+        response = client.request(method, path, params=params, json=json_body, timeout=timeout)
+    except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+        detail = sanitize_secret(str(exc), token)
+        raise TelegramBridgeError(detail, transient=True) from None
+    if response.status_code == 409 and name == "getUpdates":
+        _LOG.warning("getUpdates HTTP 409: hay un webhook activo")
+        raise TelegramBridgeError("getUpdates HTTP 409", transient=False)
+    if response.status_code >= 400:
+        detail = sanitize_secret(response.text, token)
+        raise TelegramBridgeError(
+            f"telegram {response.status_code}: {detail}",
+            transient=response.status_code >= 500,
+        )
+    try:
+        raw: object = response.json()
+    except ValueError as exc:
+        raise TelegramBridgeError(sanitize_secret(str(exc), token), transient=False) from None
+    payload = _mapping(raw)
+    if payload is None or payload.get("ok") is not True:
+        raise TelegramBridgeError("respuesta de telegram inesperada", transient=False)
+    return payload
+
+
+def _first_message(value: object) -> tuple[int, dict[str, object]] | None:
+    if not isinstance(value, list):
+        return None
+    for item in value:
+        update = _mapping(item)
+        if update is None:
+            continue
+        update_id = update.get("update_id")
+        message = _mapping(update.get("message"))
+        if type(update_id) is int and message is not None:
+            return update_id, message
+    return None
+
+
 class TelegramBridgeError(Exception):
     """Telegram no respondió como esperábamos. El texto ya no tiene el token."""
 
@@ -114,9 +352,34 @@ class TelegramBridge:
         if self._owns_client:
             self._client.close()
 
+    def run_handshake(
+        self,
+        *,
+        timeout_seconds: int = 30,
+        clear_webhook: bool = False,
+        roundtrip: bool = True,
+        expected_user_ids: tuple[int, ...] | None = None,
+    ) -> HandshakeReport:
+        """Misma prueba que `assistant telegram-check`, usando el cliente del puente."""
+        ids = self.settings.allowed_user_ids if expected_user_ids is None else expected_user_ids
+        return run_telegram_handshake(
+            token=self.settings.bot_token,
+            store=self.store,
+            client=self._client,
+            expected_user_ids=ids,
+            timeout_seconds=timeout_seconds,
+            clear_webhook=clear_webhook,
+            roundtrip=roundtrip,
+        )
+
     def poll_once(self) -> int:
         params = {"timeout": str(self.settings.poll_timeout_seconds)}
         offset = self._offset()
+        self._info(
+            "escuchando getUpdates offset=%s timeout=%s",
+            offset or "0",
+            self.settings.poll_timeout_seconds,
+        )
         if offset is not None:
             params["offset"] = offset
         payload = self._get_json(
@@ -173,14 +436,17 @@ class TelegramBridge:
         user_id = _user_id(message)
         chat_id = _chat_id(message)
         if user_id is None or chat_id is None or not self._allowed(user_id):
+            self._warn_ignored(user_id, "message")
             return
         voice = _mapping(message.get("voice"))
         if voice is not None:
-            self._on_voice(chat_id, voice, suffix=".oga")
+            self._info("recibido user_id=%s chat_id=%s kind=%s", user_id, chat_id, "voice")
+            self._on_voice(chat_id, voice, suffix=".oga", user_id=user_id)
             return
         audio = _mapping(message.get("audio"))
         if audio is not None:
-            self._on_voice(chat_id, audio, suffix=".mp3")
+            self._info("recibido user_id=%s chat_id=%s kind=%s", user_id, chat_id, "voice")
+            self._on_voice(chat_id, audio, suffix=".mp3", user_id=user_id)
             return
         text = message.get("text")
         if not isinstance(text, str) or text.strip() == "":
@@ -188,11 +454,20 @@ class TelegramBridge:
         command = _command_call(text)
         if command is not None:
             name, argument = command
+            self._info("recibido user_id=%s chat_id=%s kind=%s", user_id, chat_id, "command")
             self._guard(chat_id, lambda: self._on_command(chat_id, name, argument))
             return
+        self._info("recibido user_id=%s chat_id=%s kind=%s", user_id, chat_id, "text")
         self._guard(chat_id, lambda: self._converse(chat_id, text))
 
-    def _on_voice(self, chat_id: int, media: dict[str, object], *, suffix: str) -> None:
+    def _on_voice(
+        self,
+        chat_id: int,
+        media: dict[str, object],
+        *,
+        suffix: str,
+        user_id: int,
+    ) -> None:
         try:
             validate_voice_limits(
                 file_size=_plain_int(media.get("file_size")),
@@ -227,6 +502,7 @@ class TelegramBridge:
         if text.strip() == "":
             self._send(chat_id, _VOICE_EMPTY)
             return
+        self._info("transcripcion lista user_id=%s chat_id=%s", user_id, chat_id)
         self._guard(chat_id, lambda: self._converse(chat_id, text))
 
     def dispatch_due_reminders(self) -> int:
@@ -250,6 +526,11 @@ class TelegramBridge:
                 if exc.transient:
                     self.runtime.store.record_reminder_delivery_failure(reminder.id)
                 continue
+            self._info(
+                "recordatorio despachado reminder_id=%s chat_id=%s",
+                reminder.id,
+                chat_id,
+            )
             self.runtime.store.mark_reminder_fired(reminder.id, now)
             self.runtime.memory.record_tool_event(
                 namespace="session",
@@ -316,14 +597,28 @@ class TelegramBridge:
             )
         )
         self._send(chat_id, result.reply)
+        self._info("respuesta enviada chat_id=%s", chat_id)
         for card in self.runtime.list_pending_cards():
             if card.command_id not in before:
                 self._send_card(chat_id, card)
+                self._info(
+                    "tarjeta enviada chat_id=%s command_id=%s",
+                    chat_id,
+                    card.command_id,
+                )
 
     def _on_callback(self, query: dict[str, object]) -> None:
         user_id = _user_id(query)
         if user_id is None or not self._allowed(user_id):
+            self._warn_ignored(user_id, "callback_query")
             return
+        chat_for_log = _callback_chat(query)
+        self._info(
+            "recibido user_id=%s chat_id=%s kind=%s",
+            user_id,
+            chat_for_log if chat_for_log is not None else "sin-chat",
+            "callback",
+        )
         data = query.get("data")
         text_data = data if isinstance(data, str) else ""
         chat_id = _callback_chat(query)
@@ -401,6 +696,22 @@ class TelegramBridge:
 
     def _allowed(self, user_id: int) -> bool:
         return user_id in self.settings.allowed_user_ids
+
+    def _warn_ignored(self, user_id: int | None, kind: str) -> None:
+        shown = str(user_id) if user_id is not None else "desconocido"
+        self._log(_LOG.warning, "ignorado %s user_id=%s fuera de la allowlist", kind, shown)
+
+    def _info(self, template: str, *args: object) -> None:
+        self._log(_LOG.info, template, *args)
+
+    def _log(
+        self,
+        emit: Callable[..., None],
+        template: str,
+        *args: object,
+    ) -> None:
+        safe = tuple(self._redact(arg) if isinstance(arg, str) else arg for arg in args)
+        emit(self._redact(template), *safe)
 
     def _send(
         self,
@@ -488,6 +799,8 @@ class TelegramBridge:
             detail = self._redact(str(exc))
             _LOG.warning("telegram http: %s", detail)
             raise TelegramBridgeError(detail, transient=True) from None
+        if response.status_code == 409 and path.endswith("/getUpdates"):
+            _LOG.warning("getUpdates HTTP 409: hay un webhook activo")
         if response.status_code >= 400:
             detail = self._redact(response.text)
             _LOG.warning("telegram http: %s", detail)

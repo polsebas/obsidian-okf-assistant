@@ -321,6 +321,63 @@ def test_telegram_once_all_once_and_backoff_hide_the_bot_token(
     assert only_telegram == 0
 
 
+def test_telegram_once_logs_a_startup_banner_without_the_token(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bot = "123456789:AAH-test-secret"
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    base = {
+        "OKF_VAULT_ROOT": str(vault),
+        "ASSISTANT_DATA_DIR": str(tmp_path / ".assistant"),
+        "OKF_SKILLS_ROOT": str(tmp_path),
+        "TELEGRAM_BOT_TOKEN": bot,
+        "TELEGRAM_ALLOWED_USER_IDS": "42,7",
+    }
+
+    class Part:
+        def close(self) -> None:
+            return None
+
+    class Runtime:
+        def __init__(self) -> None:
+            self.memory = Part()
+            self.store = Part()
+
+    class Bridge:
+        def poll_once(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    def telegram_opener(settings: object, cli: object) -> tuple[Runtime, Part, Bridge]:
+        del settings, cli
+        return Runtime(), Part(), Bridge()
+
+    caplog.set_level(logging.INFO)
+    previous_int = signal.getsignal(signal.SIGINT)
+    previous_term = signal.getsignal(signal.SIGTERM)
+    try:
+        code = main(
+            ["--adapter", "telegram", "--once"],
+            cwd=tmp_path,
+            environ=base,
+            telegram_opener=telegram_opener,  # type: ignore[arg-type]
+        )
+    finally:
+        signal.signal(signal.SIGINT, previous_int)
+        signal.signal(signal.SIGTERM, previous_term)
+    assert code == 0
+    assert "adapter=telegram" in caplog.text
+    assert "poll_timeout=25" in caplog.text
+    assert "allowlist=2" in caplog.text
+    assert str(vault) in caplog.text
+    assert bot not in caplog.text
+    assert f"/bot{bot}/" not in caplog.text
+
+
 def test_coordinated_errors_back_off_without_leaking_tokens(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
