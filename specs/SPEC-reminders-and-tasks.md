@@ -86,7 +86,7 @@ Cero proactividad no pedida: el modelo no ofrece ni programa un recordatorio si 
 
 ## Skills
 
-`skills/onboarding-interview`: en el bloque `goals` alcanza una meta operativa, por ejemplo tener la lista de pendientes y los recordatorios al día para usar huecos libres. No se fuerza un horizonte trimestral ni una repregunta de más. Si la persona pide cero invasión, el tono queda `directo` y la proactividad, reactiva.
+El alta v2 no pregunta metas ni tono. El default de `assistant.yaml` es tono `directo` y proactividad `reactive`: el modelo no ofrece ni programa un recordatorio si la persona no lo pidió.
 
 `skills/task-and-reminders`: `name` igual al directorio, `metadata.version` `1.0.0`. Pendientes con `add_task`, `list_tasks` y `complete_task`. `schedule_reminder` solo ante un pedido explícito. Respuesta corta.
 

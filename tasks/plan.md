@@ -176,26 +176,26 @@ Cada tarea es un PR. No se abre la siguiente con la anterior en rojo.
 
 # Plan — Onboarding
 
-Spec: [`specs/SPEC-onboarding.md`](../specs/SPEC-onboarding.md).
+Spec: [`specs/SPEC-onboarding.md`](../specs/SPEC-onboarding.md) v2.
 
-La entrevista usa el agente que ya existe. La mutación final es una sola tarjeta `onboarding_commit`. `INFRA_READY` arranca la entrevista en el primer turno de usuario.
+OB-T1 a OB-T4 quedaron cerradas con el cuestionario de seis bloques. La v2 lo reemplaza por tres pasos para un modelo local de 8B/9B. La mutación final sigue siendo una sola tarjeta `onboarding_commit`.
 
 ```text
-OB-T1 Modelos, borrador y compilación del lote
-  → OB-T2 Tarjeta única, tools, arranque automático y skill
-    → OB-T3 assistant init determinista
-      → OB-T4 Alta del comando en el CLI
+OB-T1 … OB-T4 (cerradas, cuestionario de seis bloques)
+OB2-T1 Modelos del esquema, normalización y lectura tolerante
+  → OB2-T2 Conductor en el runtime, tarjeta y desvío side_task
+    → OB2-T3 Tests offline de punta a punta
 ```
-
-Cada tarea es un PR. No se abre la siguiente con la anterior en rojo. OB-T3 no se implementa junto con OB-T1 y OB-T2.
 
 ## Decisiones que las tareas tienen que respetar
 
-- Fase A sin LLM: deja `INFRA_READY` y no escribe el lote.
-- Seis bloques, extracción oportunista y `max_reasks = 2`.
-- Un solo `approve_card` escribe `_meta/*.md`, los tres YAML y la proyección de memoria.
-- Rechazar la tarjeta vuelve a la entrevista y conserva el borrador.
-- El prefijo estático no cambia al arrancar la entrevista. El estado va en el bloque dinámico.
+- Fase A sin LLM: deja `INFRA_READY` y no escribe `_meta/schema.md`.
+- Fase B: `capturing` → `reviewing` → `AWAITING_CONFIRMATION` → `COMPLETED`.
+- Python guarda el texto y normaliza slugs. El modelo solo devuelve JSON, sin tools, en esa llamada.
+- `side_task` usa las tools normales y no cambia `OnboardingState`.
+- Un solo `approve_card` escribe `_meta/schema.md`, actualiza `assistant.yaml` y corre `sync_vault()`.
+- No hay taxonomía nueva, ni alias, ni aristas distintas de las que el sync ya proyecta.
+- El prefijo estático no cambia entre turnos y no lleva el estado del alta.
 - Cero secretos hacia el modelo.
 
 ## Fuera de este plan

@@ -706,6 +706,88 @@ Criterios de aceptación:
 - Un vault nuevo termina en `INFRA_READY` sin un turno del modelo.
 - El ciclo init → entrevista → tarjeta única → approve cierra en `COMPLETED`.
 
+## OB2-T1 — Esquema, normalización y estado tolerante
+
+Estado: pendiente.
+
+Depende de OB-T4. Reemplaza el borrador de seis bloques.
+
+Criterios de aceptación:
+
+- No existe `skills/onboarding-interview/`.
+- `OnboardingStatus` se conserva. Se suma `OnboardingPhase`.
+- `normalize_slug` y `normalize_schema_draft` deduplican, descartan autoenlaces y relaciones huérfanas, y respetan los topes.
+- `render_schema_tree` no usa jerga de vault, frontmatter ni slug.
+- `compile_onboarding_bundle` arma `_meta/schema.md` con `type: index` y `tags`, y fija tono directo y proactividad reactiva.
+- Un JSON viejo de seis bloques no lanza: si no estaba `COMPLETED`, queda `INFRA_READY` / `capturing`.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/onboarding.py`
+- `src/obsidian_okf_assistant/agent/state_store.py`
+- `tests/agent/test_onboarding_models.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_onboarding_models.py
+```
+
+## OB2-T2 — Conductor, tarjeta y desvío
+
+Estado: pendiente.
+
+Depende de OB2-T1.
+
+Criterios de aceptación:
+
+- El LLM no tiene `save_onboarding_progress` ni `propose_onboarding_commit`.
+- En `capturing` y `reviewing` hay una sola llamada JSON, con un reintento si el JSON no sirve.
+- `side_task` corre el turno de tools sin cambiar el borrador.
+- `approve_card` escribe `_meta/schema.md` y `assistant.yaml`, corre `sync_vault()` y marca `COMPLETED`.
+- `reject_card` vuelve a `reviewing` con el mismo borrador.
+- El prefijo estático no cambia entre turnos.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/approvals.py`
+- `src/obsidian_okf_assistant/agent/policy.py`
+- `src/obsidian_okf_assistant/agent/tools.py`
+- `src/obsidian_okf_assistant/agent/runtime.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_onboarding_runtime.py
+```
+
+## OB2-T3 — Tests offline de punta a punta
+
+Estado: pendiente.
+
+Depende de OB2-T2.
+
+Criterios de aceptación:
+
+- Saludo, propuesta, corrección, confirmación, desvío, JSON roto, approve, reject y reapertura quedan cubiertos sin red.
+- Ningún archivo del esquema se escribe antes de `approve_card`.
+- Los tests que citaban la skill o los seis bloques quedan alineados.
+
+Archivos:
+
+- `tests/agent/test_onboarding_models.py`
+- `tests/agent/test_onboarding_runtime.py`
+- `tests/channels/cli/test_onboarding_e2e.py`
+- `tests/channels/cli/test_init_wizard.py`
+- `tests/channels/messaging/test_telegram_bridge.py`
+- `tests/agent/test_policy_and_approvals.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_onboarding_models.py tests/agent/test_onboarding_runtime.py
+```
+
 # Telegram Bridge
 
 Spec: `specs/SPEC-telegram-bridge.md`.
