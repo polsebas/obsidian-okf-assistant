@@ -1,12 +1,14 @@
 # SPEC-reminders-and-tasks
 
-Estado: aprobada, v2. Tres decisiones quedan cerradas:
+Estado: aprobada, v2 Vault-First. Cinco decisiones quedan cerradas:
 
-1. La proyección offline son dos notas, `_meta/tareas.md` y `_meta/recordatorios.md`, escritas solo por Python. El modelo no las toca.
-2. Las dos notas llevan el historial completo. No hay tope de días ni de ítems.
-3. Esas escrituras no llaman a `sync_vault()` en cada cambio. Marcan `dirty`. Un tick periódico (`VAULT_RESYNC_INTERVAL_SECONDS`, default `300`) sincroniza el grafo solo si hubo cambios.
+1. `_meta/tareas.md` y `_meta/recordatorios.md` son la única fuente de verdad. Se pueden editar a mano en Obsidian. El historial es completo, sin tope de días ni de ítems. SQLite guarda índices y fontanería descartable: `approval_cards`, el Ledger, `onboarding_state`, `pending_reminders`, `reminder_delivery_meta` y `last_authorized_chat` (`channel_routing`).
+2. Una línea nueva sin `#N` o `RN` es válida y recibe el próximo número estable en la siguiente escritura. El texto libre, los comentarios y las líneas mal formadas se conservan. No se borran ni tiran el proceso.
+3. Un recordatorio escrito a mano, sin `target_chat_id`, se manda al último `chat_id` autorizado de Telegram. Si todavía no hay ninguno, queda `scheduled`, con un warning, y no suma intentos.
+4. Escribir esas notas marca `dirty` y no llama a `sync_vault()` en cada cambio. Un tick (`VAULT_RESYNC_INTERVAL_SECONDS`, default `300`) sincroniza si está `dirty` o si el archivo cambió a mano.
+5. El audio basura no entra al runtime. Un aviso con día y sin hora pregunta una sola vez "¿A qué hora te aviso?".
 
-Google Calendar queda afuera. El modelo no inventa la hora de un aviso ni manda avisos que nadie pidió.
+Google Calendar queda afuera. El modelo no inventa la hora de un aviso ni escribe esas dos notas.
 
 ## Objective
 
@@ -106,17 +108,17 @@ TR-T3. Cada `poll_once` de Telegram, también dentro de `--adapter all` y bajo e
 
 El turno de texto o de voz lleva `target_channel="telegram"` y `target_chat_id` del chat. `/tasks`, `/done`, `/reminders` y `/cancel` son código, sin LLM, y un usuario fuera de la allowlist no los dispara. La CLI tiene `assistant tasks` y `assistant reminders` con el mismo criterio. `ASSISTANT_TIMEZONE` vacío usa la zona local.
 
-## Proyección v2
+## Vault-First
 
-`VaultOperationProjector` renderiza las dos notas con frontmatter `type: index`, `title`, `generated_by: obsidian-okf-assistant`, `readonly_projection: true` y `updated_at` local. El cuerpo avisa que se regeneran desde `.assistant/runtime.sqlite3`.
+`VaultOpsStore` lee y escribe las dos notas. Frontmatter mínimo: `type: index` y `title: Tareas` o `title: Recordatorios`. La escritura valida con `ValidationEngine`, resuelve el path dentro del vault y reemplaza el archivo en `_meta/` con `fsync` y `os.replace`. No crea `.assistant/backups/`.
 
-`_meta/tareas.md`: pendientes agrupados por `scope`, con `- [ ] #N Título`. Historial completo de `done` y `cancelled`, de más reciente a más antiguo, sin recorte: `- [x]` y `- [-]`.
+`_meta/tareas.md`: secciones `## <scope>` con `- [ ] #N Título` o `- [ ] #N Título — notas`. Al final, `## Historial` con todo lo `done` y `cancelled`: `- [x] #N Título [scope] (YYYY-MM-DD HH:MM)` y `- [-] #N Título [scope] (YYYY-MM-DD HH:MM)`. Un checkbox a mano bajo un scope, marcado `[x]` o `[-]`, se lee ya con ese estado y en la próxima escritura pasa al historial, con el mismo `#N`. Una línea sin `#N` recibe el máximo + 1. Lo que no es un checkbox queda igual.
 
-`_meta/recordatorios.md`: programados por `due_at` ascendente, en hora local (`- ⏰ R1 YYYY-MM-DD HH:MM — Mensaje [scope]`). Historial completo de `fired`, `cancelled`, `expired` y `failed`, de más reciente a más antiguo.
+`_meta/recordatorios.md`: `## Programados` con `- [ ] R1 YYYY-MM-DD HH:MM — Mensaje [scope]` (el scope es opcional y sale `personal`). `## Historial` con `- [x] ... (enviado ...)`, `- [-] ... (cancelado)`, `(vencido)` y `(fallido)`. Una línea sin `RN` recibe el próximo. Un checkbox con fecha inválida se conserva verbatim, no se despacha y deja un warning. Un `[x]` o `[-]` en Programados no se manda.
 
-La escritura valida con `ValidationEngine`, resuelve el path dentro del vault y, si el cuerpo cambió, reemplaza el archivo en forma atómica dentro de `_meta/` con `fsync` y `os.replace`. No crea `.assistant/backups/`. Un error de disco no toca SQLite y la proyección devuelve `False`. Si el texto no cambió, no reescribe.
+Al arrancar, si la nota no existe y SQLite todavía tiene filas en `user_tasks` o `reminders`, se migran una sola vez. Si la nota ya existe, manda el vault y no se pisa. `target_channel`, `target_chat_id` y `attempts` de esa migración van a `reminder_delivery_meta`.
 
-`add_task` y `complete_task` proyectan tareas y marcan `dirty`. `schedule_reminder`, `cancel_reminder` y el despacho (`fired`, `expired`, `failed`) proyectan recordatorios y marcan `dirty`. Al abrir el runtime, `reconcile_projections()` escribe las notas si SQLite ya tiene filas. `maybe_sync_vault` llama a `sync_vault()` solo con `dirty` y el intervalo cumplido, o con `force=True`.
+`maybe_sync_vault` corre `sync_vault()` si `force=True`, o si (`dirty` o cambió `mtime`/`size`) y pasó el intervalo. Después limpia `dirty` y actualiza la foto del archivo.
 
 ## Día sin hora
 
@@ -125,7 +127,7 @@ Si `due_at` es `YYYY-MM-DD` y esa fecha es hoy o después en la zona del asisten
 - "cancelá", "dejá", "olvidate" o "no importa" borra el pendiente;
 - una hora reconocida (`9`, `a las 9`, `9:30`, `09:15`, `a las 14hs`, `18:00`, `9 de la mañana`, `3 de la tarde`, `8 de la noche`, `mediodía`, `medianoche`) arma `YYYY-MM-DDTHH:MM:00` en esa zona;
 - si esa hora ya pasó, el pendiente sigue y se pide otra hora futura;
-- si es futura, se agenda, se limpia el pendiente, se proyecta la nota y se confirma sin llamar al modelo ni duplicar la tarea.
+- si es futura, se escribe en `_meta/recordatorios.md`, se limpia el pendiente y se confirma sin llamar al modelo ni duplicar la tarea.
 
 ## Voz
 

@@ -241,11 +241,11 @@ Cada tarea es un PR. No se abre la siguiente con la anterior en rojo. TG-T3 no s
 
 Spec: [`specs/SPEC-reminders-and-tasks.md`](../specs/SPEC-reminders-and-tasks.md) v2.
 
-TR-T1 a TR-T3 quedaron cerradas en SQLite. La v2 proyecta el historial a dos notas y filtra el audio basura.
+TR-T1 a TR-T3 quedaron cerradas en SQLite. La v2 es vault-first: las dos notas son la fuente de verdad y SQLite queda para la fontanería.
 
 ```text
 TR-T1 … TR-T3 (cerradas, solo SQLite)
-TR2-T1 Proyección determinista y resync periódico
+TR2-T1 Vault-First y resync periódico
   → TR2-T2 Día sin hora, pending_reminder y skill
     → TR2-T3 Filtro de voz, Telegram y tick del runner
 ```
@@ -259,8 +259,8 @@ TR2-T1 Proyección determinista y resync periódico
 - Seis tools, sin `ApprovalCard`. Listar es `LOW`. Crear, completar, programar y cancelar es `MEDIUM`.
 - La hora va en el bloque dinámico. El prefijo estático no cambia entre turnos.
 - Un recordatorio solo se programa si la persona lo pidió.
-- `_meta/tareas.md` y `_meta/recordatorios.md` los escribe solo Python, con historial completo y sin backups.
-- El grafo se resincroniza con `dirty` y `VAULT_RESYNC_INTERVAL_SECONDS` (default 300).
+- `_meta/tareas.md` y `_meta/recordatorios.md` son la fuente de verdad, editables a mano, con historial completo y sin backups.
+- El grafo se resincroniza con `dirty` o con un cambio manual, y `VAULT_RESYNC_INTERVAL_SECONDS` (default 300).
 - Un audio que `sanitize_transcript` descarta no entra al runtime.
 
 ## Fuera de TR-T1 y TR-T2

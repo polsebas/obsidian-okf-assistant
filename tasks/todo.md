@@ -968,7 +968,7 @@ Verificación:
 uv run pytest tests/agent/test_tasks_and_reminders.py tests/channels/messaging/test_telegram_bridge.py tests/channels/cli/
 ```
 
-## TR2-T1 — Proyección offline y resync
+## TR2-T1 — Vault-First y resync
 
 Estado: pendiente.
 
@@ -976,14 +976,15 @@ Depende de TR-T3.
 
 Criterios de aceptación:
 
-- `_meta/tareas.md` y `_meta/recordatorios.md` salen de Python, con historial completo y frontmatter que pasa `ValidationEngine`.
+- `_meta/tareas.md` y `_meta/recordatorios.md` son la fuente de verdad, con historial completo y frontmatter que pasa `ValidationEngine`.
+- Una línea manual sin `#N` o `RN` recibe el próximo número. El texto libre y una fecha inválida se conservan.
 - No se crean backups en `.assistant/backups/` ni queda un `.tmp`.
-- `maybe_sync_vault` no sincroniza si no está `dirty` o si no pasó el intervalo. Sincroniza cuando el intervalo se cumple.
+- `maybe_sync_vault` sincroniza con `dirty` o con un cambio de `mtime`, recién cuando pasa el intervalo.
 
 Archivos:
 
-- `src/obsidian_okf_assistant/agent/vault_projection.py`
-- `tests/agent/test_vault_projection.py`
+- `src/obsidian_okf_assistant/agent/vault_ops_store.py`
+- `tests/agent/test_vault_ops_store.py`
 
 Verificación:
 
@@ -1000,6 +1001,7 @@ Depende de TR2-T1.
 Criterios de aceptación:
 
 - `pending_reminders` guarda un día sin hora, con TTL de 30 minutos.
+- Las tareas y los avisos viven en el vault. SQLite legacy se migra una sola vez si la nota no existe.
 - El turno siguiente con una hora futura agenda el aviso sin llamar al modelo ni duplicar la tarea.
 - Cancelar u hora ya pasada no agenda. La skill no inventa la hora.
 
@@ -1027,8 +1029,8 @@ Criterios de aceptación:
 
 - Un audio "Subtítulos por la comunidad de Amara.org" no llama al runtime.
 - Whisper usa `vad_filter=True` y `condition_on_previous_text=False`.
-- El despacho actualiza `_meta/recordatorios.md`.
-- El runner resincroniza solo con `dirty` y el intervalo cumplido.
+- El despacho actualiza `_meta/recordatorios.md`. Un aviso escrito a mano sale al último chat autorizado.
+- El runner resincroniza con `dirty` o un cambio manual, cuando se cumple el intervalo.
 - `VAULT_RESYNC_INTERVAL_SECONDS` está en config y en `.env.example`, mínimo 10, default 300.
 
 Archivos:
