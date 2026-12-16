@@ -1,6 +1,8 @@
 # SPEC-obsidian-plugin
 
-Estado: aprobada como contrato del Módulo 6. M6-T1 y M6-T2 se implementan con esta spec. M6-T3 y M6-T4 (el plugin TypeScript) esperan su turno.
+Estado: aprobada como contrato del Módulo 6. M6-T1 y M6-T2 se implementan con esta spec.
+
+Alcance histórico de la fase inicial: M6-T3 y M6-T4 (el plugin TypeScript) esperaban su turno. Ese plugin ya está en `plugins/obsidian/`. Los contratos de producto posteriores a este canal son `specs/SPEC-onboarding.md`, `specs/SPEC-telegram-bridge.md` y `specs/SPEC-reminders-and-tasks.md`.
 
 El canal no escribe el vault. Aprobar, rechazar, reconciliar y el turno delegan en `AssistantRuntime`. No corre `git` dentro del vault. El plugin de Obsidian no muta notas con `app.vault`.
 
@@ -9,7 +11,7 @@ El canal no escribe el vault. Aprobar, rechazar, reconciliar y el turno delegan 
 Una API local, solo en loopback, para que el plugin de Obsidian hable con el mismo runtime que el CLI.
 
 - Los contratos que cruzan a TypeScript viven en `shared/fixtures/*.json`.
-- Python los valida con pytest. El plugin los va a validar con vitest en M6-T3.
+- Python los valida con pytest. El plugin los valida con vitest. En la fase inicial eso era el turno M6-T3.
 - El servidor no escucha en otra interfaz que no sea la propia máquina.
 
 ## Tech Stack
@@ -93,7 +95,7 @@ Errores de dominio, como `ErrorDTO` (`code`, `message` ya redactado):
 
 ## Plugin (M6-T3 y M6-T4)
 
-Todavía no se implementa. El contrato queda fijado:
+En la fase inicial todavía no se implementaba. Ese límite es histórico: el código está en `plugins/obsidian/`. El contrato que quedó fijado sigue valiendo:
 
 - TypeScript en `plugins/obsidian/`.
 - HTTP con `requestUrl`.
@@ -102,7 +104,7 @@ Todavía no se implementa. El contrato queda fijado:
 
 ## Boundaries
 
-- No implementar el plugin en el turno de M6-T1 y M6-T2.
+- No implementar el plugin en el turno de M6-T1 y M6-T2. Límite histórico de esos dos turnos. El plugin ya existe.
 - No escuchar fuera de loopback.
 - No escribir el vault desde la API ni desde el plugin.
 - No imprimir stacktraces ni el token.

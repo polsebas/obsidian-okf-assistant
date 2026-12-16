@@ -2,6 +2,8 @@
 
 Estado: aprobada como contrato del Módulo 4. M4-T1, M4-T2 y M4-T3 se implementan con esta spec.
 
+Alcance histórico de la fase inicial: esta spec no incluye `assistant init`, Telegram ni el plugin. Eso ya está construido. El contrato vigente es `specs/SPEC-onboarding.md`, `specs/SPEC-telegram-bridge.md` y `specs/SPEC-reminders-and-tasks.md`.
+
 El canal no escribe el vault. Aprobar, rechazar y reconciliar delegan en `AssistantRuntime`. No corre `git` dentro del vault. No suma frameworks de CLI ni dependencias nuevas: `rich` ya está en `uv.lock` y se declara en `pyproject.toml`.
 
 ## Objective
@@ -84,7 +86,7 @@ tests/channels/cli/
 
 Los paths relativos se resuelven contra el cwd del proceso.
 
-`load_optional_assistant_config(assistant_dir)` es el punto de extensión. Lee `.assistant/cli.env` si existe, con las mismas reglas, y devuelve `{}` si no está. `assistant init` va a ser el dueño de ese archivo. Este módulo no lo crea y no agrega el subcomando.
+`load_optional_assistant_config(assistant_dir)` es el punto de extensión. Lee `.assistant/cli.env` si existe, con las mismas reglas, y devuelve `{}` si no está. En la fase inicial este módulo no creaba ese archivo ni el subcomando `assistant init`. Ese límite es histórico: el alta vive en `specs/SPEC-onboarding.md`.
 
 Una línea que no es comentario, ni está vacía, ni tiene `CLAVE=valor`, es error de configuración. El mensaje no incluye el valor.
 
@@ -141,7 +143,7 @@ La respuesta del modelo puede imprimirse aparte. No se mezcla con el diff.
 
 - No escribir notas, diffs ni la papelera desde el canal. Eso lo hace el runtime.
 - No aprobar una tarjeta desde el modelo ni desde un flag escondido en el texto del usuario.
-- No implementar `assistant init`, Telegram ni el plugin.
+- No implementar `assistant init`, Telegram ni el plugin. Límite histórico de M4. Hoy esos contratos son `specs/SPEC-onboarding.md`, `specs/SPEC-telegram-bridge.md` y `specs/SPEC-reminders-and-tasks.md`.
 - No agregar dependencias fuera de declarar `rich`.
 
 ## Success Criteria

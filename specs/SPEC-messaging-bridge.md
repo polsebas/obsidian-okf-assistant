@@ -1,6 +1,8 @@
 # SPEC-messaging-bridge
 
-Estado: aprobada como contrato del Módulo 5. El alcance de esta versión es solo GitHub Issues. Telegram queda para otra iteración.
+Estado: aprobada como contrato del Módulo 5.
+
+Alcance histórico de la fase inicial: esta versión es solo GitHub Issues y deja Telegram para otra iteración. Ese límite ya se superó. El canal Telegram vigente es `specs/SPEC-telegram-bridge.md`. El alta y los pendientes viven en `specs/SPEC-onboarding.md` y `specs/SPEC-reminders-and-tasks.md`. GitHub Issues sigue siendo opcional.
 
 El puente no escribe ni borra notas. Toda mutación pasa por `AssistantRuntime`. No abre puertos. No usa webhooks. No corre `git` dentro del vault.
 
@@ -106,7 +108,7 @@ DLP: ese repositorio no es un lugar para credenciales, tokens ni datos confidenc
 
 ## Boundaries
 
-- No implementar Telegram en este módulo.
+- No implementar Telegram en este módulo. Límite histórico de la fase GitHub. El contrato vigente es `specs/SPEC-telegram-bridge.md`.
 - No recibir webhooks ni abrir un puerto.
 - No escribir el vault desde `channels/messaging/`.
 - No agregar `PyGithub`.

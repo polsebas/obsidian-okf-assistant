@@ -19,4 +19,10 @@ Módulos aprobados del template. Cada PR toca un solo módulo.
 
 ## Estado
 
-Este repositorio es el bootstrap. La lógica de negocio de cada módulo entra con su spec en `specs/` y una tarea explícita en `tasks/`. La spec vigente del primer módulo es `specs/SPEC-okf-vault.md`.
+La frase «este repositorio es el bootstrap y la única spec vigente es `specs/SPEC-okf-vault.md`» es el alcance histórico de la fase inicial. Esos módulos ya están construidos. El contrato vigente de lo que se sumó después está en:
+
+- `specs/SPEC-onboarding.md` — `assistant init` y la entrevista.
+- `specs/SPEC-telegram-bridge.md` — canal Telegram. GitHub Issues sigue siendo opcional.
+- `specs/SPEC-reminders-and-tasks.md` — pendientes, recordatorios y los subcomandos `assistant tasks` / `assistant reminders`.
+
+Cada cambio nuevo sigue entrando con una spec en `specs/` y una tarea en `tasks/`.
