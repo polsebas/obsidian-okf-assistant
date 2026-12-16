@@ -1,8 +1,12 @@
 # SPEC-reminders-and-tasks
 
-Estado: aprobada para la v1. Todo vive en SQLite local. Google Calendar queda para v2. Esta versión no proyecta nada a `_meta/tasks.md`.
+Estado: aprobada, v2. Tres decisiones quedan cerradas:
 
-El agente no escribe el vault para anotar un pendiente ni un recordatorio. No manda avisos que nadie pidió.
+1. La proyección offline son dos notas, `_meta/tareas.md` y `_meta/recordatorios.md`, escritas solo por Python. El modelo no las toca.
+2. Las dos notas llevan el historial completo. No hay tope de días ni de ítems.
+3. Esas escrituras no llaman a `sync_vault()` en cada cambio. Marcan `dirty`. Un tick periódico (`VAULT_RESYNC_INTERVAL_SECONDS`, default `300`) sincroniza el grafo solo si hubo cambios.
+
+Google Calendar queda afuera. El modelo no inventa la hora de un aviso ni manda avisos que nadie pidió.
 
 ## Objective
 
@@ -88,7 +92,7 @@ Cero proactividad no pedida: el modelo no ofrece ni programa un recordatorio si 
 
 El alta v2 no pregunta metas ni tono. El default de `assistant.yaml` es tono `directo` y proactividad `reactive`: el modelo no ofrece ni programa un recordatorio si la persona no lo pidió.
 
-`skills/task-and-reminders`: `name` igual al directorio, `metadata.version` `1.0.0`. Pendientes con `add_task`, `list_tasks` y `complete_task`. `schedule_reminder` solo ante un pedido explícito. Respuesta corta.
+`skills/task-and-reminders`: `name` igual al directorio. Pendientes con `add_task`, `list_tasks` y `complete_task`. `schedule_reminder` solo ante un pedido explícito. Si el pedido trae un día y no una hora, la tool recibe solo `YYYY-MM-DD`, no inventa la hora y no la esconde en `notes`. El runtime pregunta una sola vez: "¿A qué hora te aviso?".
 
 ## Despacho y comandos
 
@@ -102,11 +106,35 @@ TR-T3. Cada `poll_once` de Telegram, también dentro de `--adapter all` y bajo e
 
 El turno de texto o de voz lleva `target_channel="telegram"` y `target_chat_id` del chat. `/tasks`, `/done`, `/reminders` y `/cancel` son código, sin LLM, y un usuario fuera de la allowlist no los dispara. La CLI tiene `assistant tasks` y `assistant reminders` con el mismo criterio. `ASSISTANT_TIMEZONE` vacío usa la zona local.
 
+## Proyección v2
+
+`VaultOperationProjector` renderiza las dos notas con frontmatter `type: index`, `title`, `generated_by: obsidian-okf-assistant`, `readonly_projection: true` y `updated_at` local. El cuerpo avisa que se regeneran desde `.assistant/runtime.sqlite3`.
+
+`_meta/tareas.md`: pendientes agrupados por `scope`, con `- [ ] #N Título`. Historial completo de `done` y `cancelled`, de más reciente a más antiguo, sin recorte: `- [x]` y `- [-]`.
+
+`_meta/recordatorios.md`: programados por `due_at` ascendente, en hora local (`- ⏰ R1 YYYY-MM-DD HH:MM — Mensaje [scope]`). Historial completo de `fired`, `cancelled`, `expired` y `failed`, de más reciente a más antiguo.
+
+La escritura valida con `ValidationEngine`, resuelve el path dentro del vault y, si el cuerpo cambió, reemplaza el archivo en forma atómica dentro de `_meta/` con `fsync` y `os.replace`. No crea `.assistant/backups/`. Un error de disco no toca SQLite y la proyección devuelve `False`. Si el texto no cambió, no reescribe.
+
+`add_task` y `complete_task` proyectan tareas y marcan `dirty`. `schedule_reminder`, `cancel_reminder` y el despacho (`fired`, `expired`, `failed`) proyectan recordatorios y marcan `dirty`. Al abrir el runtime, `reconcile_projections()` escribe las notas si SQLite ya tiene filas. `maybe_sync_vault` llama a `sync_vault()` solo con `dirty` y el intervalo cumplido, o con `force=True`.
+
+## Día sin hora
+
+Si `due_at` es `YYYY-MM-DD` y esa fecha es hoy o después en la zona del asistente, se guarda un `pending_reminder` (TTL 30 minutos, mensaje redactado) con clave `(actor, target_chat_id)`. La tool no crea el aviso definitivo. El turno siguiente, antes del modelo y fuera del alta:
+
+- "cancelá", "dejá", "olvidate" o "no importa" borra el pendiente;
+- una hora reconocida (`9`, `a las 9`, `9:30`, `09:15`, `a las 14hs`, `18:00`, `9 de la mañana`, `3 de la tarde`, `8 de la noche`, `mediodía`, `medianoche`) arma `YYYY-MM-DDTHH:MM:00` en esa zona;
+- si esa hora ya pasó, el pendiente sigue y se pide otra hora futura;
+- si es futura, se agenda, se limpia el pendiente, se proyecta la nota y se confirma sin llamar al modelo ni duplicar la tarea.
+
+## Voz
+
+`FasterWhisperTranscriber` transcribe con `vad_filter=True` y `condition_on_previous_text=False`. `sanitize_transcript` descarta vacío, menos de dos caracteres alfanuméricos, alucinaciones conocidas (incluida "Subtítulos por la comunidad de Amara.org") y una palabra o frase corta repetida cuatro veces o más que ocupe al menos el 80 % del texto. Telegram, si el filtro devuelve `None`, pide repetir el audio y no llama al runtime.
+
 ## Boundaries
 
 - No Google Calendar, no OAuth y ninguna red para esto.
-- No escribir `_meta/tasks.md` ni otra nota del vault desde estas tools.
-- No despachar Telegram ni sumar subcomandos de CLI en TR-T1 ni TR-T2. Eso es TR-T3.
+- El modelo no escribe `_meta/tareas.md` ni `_meta/recordatorios.md`.
 - No cambiar `concept_id`, `chunk_id` ni `shared/fixtures`.
 
 ## Success Criteria

@@ -967,3 +967,82 @@ Verificación:
 ```bash
 uv run pytest tests/agent/test_tasks_and_reminders.py tests/channels/messaging/test_telegram_bridge.py tests/channels/cli/
 ```
+
+## TR2-T1 — Proyección offline y resync
+
+Estado: pendiente.
+
+Depende de TR-T3.
+
+Criterios de aceptación:
+
+- `_meta/tareas.md` y `_meta/recordatorios.md` salen de Python, con historial completo y frontmatter que pasa `ValidationEngine`.
+- No se crean backups en `.assistant/backups/` ni queda un `.tmp`.
+- `maybe_sync_vault` no sincroniza si no está `dirty` o si no pasó el intervalo. Sincroniza cuando el intervalo se cumple.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/vault_projection.py`
+- `tests/agent/test_vault_projection.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_vault_projection.py
+```
+
+## TR2-T2 — Día sin hora y skill
+
+Estado: pendiente.
+
+Depende de TR2-T1.
+
+Criterios de aceptación:
+
+- `pending_reminders` guarda un día sin hora, con TTL de 30 minutos.
+- El turno siguiente con una hora futura agenda el aviso sin llamar al modelo ni duplicar la tarea.
+- Cancelar u hora ya pasada no agenda. La skill no inventa la hora.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/state_store.py`
+- `src/obsidian_okf_assistant/agent/tasks_reminders.py`
+- `src/obsidian_okf_assistant/agent/runtime.py`
+- `skills/task-and-reminders/SKILL.md`
+- `tests/agent/test_tasks_and_reminders.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_tasks_and_reminders.py
+```
+
+## TR2-T3 — Voz, Telegram y tick
+
+Estado: pendiente.
+
+Depende de TR2-T2.
+
+Criterios de aceptación:
+
+- Un audio "Subtítulos por la comunidad de Amara.org" no llama al runtime.
+- Whisper usa `vad_filter=True` y `condition_on_previous_text=False`.
+- El despacho actualiza `_meta/recordatorios.md`.
+- El runner resincroniza solo con `dirty` y el intervalo cumplido.
+- `VAULT_RESYNC_INTERVAL_SECONDS` está en config y en `.env.example`, mínimo 10, default 300.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/channels/messaging/voice.py`
+- `src/obsidian_okf_assistant/channels/messaging/telegram.py`
+- `src/obsidian_okf_assistant/channels/messaging/__main__.py`
+- `src/obsidian_okf_assistant/channels/cli/config.py`
+- `.env.example`
+- `tests/channels/messaging/test_voice.py`
+- `tests/channels/messaging/test_telegram_reminders.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/channels/messaging/test_voice.py tests/channels/messaging/test_telegram_reminders.py
+```

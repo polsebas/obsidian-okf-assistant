@@ -239,17 +239,16 @@ Cada tarea es un PR. No se abre la siguiente con la anterior en rojo. TG-T3 no s
 
 # Plan — Tareas y recordatorios locales
 
-Spec: [`specs/SPEC-reminders-and-tasks.md`](../specs/SPEC-reminders-and-tasks.md).
+Spec: [`specs/SPEC-reminders-and-tasks.md`](../specs/SPEC-reminders-and-tasks.md) v2.
 
-v1 solo en `.assistant/runtime.sqlite3`. Sin Google Calendar y sin nota `_meta/tasks.md`.
+TR-T1 a TR-T3 quedaron cerradas en SQLite. La v2 proyecta el historial a dos notas y filtra el audio basura.
 
 ```text
-TR-T1 Tablas, modelos y TaskReminderService
-  → TR-T2 Tools, reloj dinámico y skills
-    → TR-T3 Despacho Telegram, runner y CLI
+TR-T1 … TR-T3 (cerradas, solo SQLite)
+TR2-T1 Proyección determinista y resync periódico
+  → TR2-T2 Día sin hora, pending_reminder y skill
+    → TR2-T3 Filtro de voz, Telegram y tick del runner
 ```
-
-Cada tarea es un PR. No se abre la siguiente con la anterior en rojo. TR-T3 no se implementa junto con TR-T1 y TR-T2.
 
 ## Decisiones que las tareas tienen que respetar
 
@@ -260,7 +259,9 @@ Cada tarea es un PR. No se abre la siguiente con la anterior en rojo. TR-T3 no s
 - Seis tools, sin `ApprovalCard`. Listar es `LOW`. Crear, completar, programar y cancelar es `MEDIUM`.
 - La hora va en el bloque dinámico. El prefijo estático no cambia entre turnos.
 - Un recordatorio solo se programa si la persona lo pidió.
-- El bloque `goals` de la entrevista acepta una meta operativa y no exige un trimestre.
+- `_meta/tareas.md` y `_meta/recordatorios.md` los escribe solo Python, con historial completo y sin backups.
+- El grafo se resincroniza con `dirty` y `VAULT_RESYNC_INTERVAL_SECONDS` (default 300).
+- Un audio que `sanitize_transcript` descarta no entra al runtime.
 
 ## Fuera de TR-T1 y TR-T2
 
