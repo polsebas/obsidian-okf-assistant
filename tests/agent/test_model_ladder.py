@@ -15,6 +15,10 @@ from obsidian_okf_assistant.agent.model_ladder import (
     ModelLadder,
     ModelSpec,
     ModelTier,
+    fallback_reply,
+    model_reply_unusable,
+    suggest_tool_model,
+    unique_model_ids,
 )
 from obsidian_okf_assistant.memory.errors import MemoryPersistenceError
 
@@ -79,6 +83,39 @@ def test_technical_failure_opens_breaker_and_uses_the_next_tier() -> None:
     assert seen == ["heavy"]
     clock[0] = _START + timedelta(seconds=61)
     assert ladder.is_open(ModelTier.ROUTER) is False
+
+
+def test_unsupported_tools_switches_model_and_suggests_one_that_works() -> None:
+    class Reply:
+        def __init__(self, content: str) -> None:
+            self.content = content
+
+    seen: list[str] = []
+
+    def run_one(model_id: str) -> Reply:
+        seen.append(model_id)
+        if model_id.startswith("deepseek"):
+            return Reply("registry.ollama.ai/library/deepseek-r1:8b does not support tools (status code: 400)")
+        return Reply("entendido")
+
+    ids = unique_model_ids("deepseek-r1:8b", "deepseek-r1:8b", "qwen3:8b")
+    assert ids == ("deepseek-r1:8b", "qwen3:8b")
+    replies = [run_one(model_id) for model_id in ids if True]
+    usable = [item.content for item in replies if not model_reply_unusable(item.content)]
+    assert usable == ["entendido"]
+    assert seen == ["deepseek-r1:8b", "qwen3:8b"]
+    assert model_reply_unusable(replies[0].content)
+    suggestion = suggest_tool_model(
+        ("deepseek-r1:8b",),
+        ("nomic-embed-text:latest", "qwen3:8b"),
+    )
+    assert suggestion == "qwen3:8b"
+    text = fallback_reply(("deepseek-r1:8b",), ("nomic-embed-text:latest",))
+    assert "qwen3:8b" in text
+    assert "nomic-embed" not in text
+    assert "ollama pull" in text
+    blocked = fallback_reply(("deepseek-r1:8b", "qwen3:8b"), ())
+    assert "qwen2.5:7b" in blocked
 
 
 def test_http_5xx_degrades_and_client_error_does_not() -> None:

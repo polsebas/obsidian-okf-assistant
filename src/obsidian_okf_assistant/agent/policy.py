@@ -13,14 +13,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from obsidian_okf_assistant.agent.errors import AgentError, PolicyDeniedError
 from obsidian_okf_assistant.agent.models import ApprovalCard, RiskClass
-from obsidian_okf_assistant.agent.onboarding import (
-    OnboardingCommitBundle,
-    OnboardingPatch,
-    OnboardingService,
-    OnboardingStatus,
-    draft_is_complete,
-    observation_json,
-)
+from obsidian_okf_assistant.agent.onboarding import OnboardingCommitBundle
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
 from obsidian_okf_assistant.agent.tasks_reminders import (
@@ -51,7 +44,6 @@ _LOW = frozenset(
         "load_skill",
         "load_skill_resource",
         "record_semantic_fact",
-        "save_onboarding_progress",
     }
 )
 _MUTATING = frozenset({"create_inbox_note", "propose_write", "propose_delete"})
@@ -149,20 +141,6 @@ class ProposeDeletePayload(BaseModel):
     summary: str
 
 
-class SaveOnboardingProgressPayload(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    patch_json: str
-    increment_reask: bool = False
-
-
-class ProposeOnboardingCommitPayload(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    task_id: str
-    summary: str
-
-
 class AddTaskPayload(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -219,8 +197,6 @@ _SCHEMAS: dict[str, type[BaseModel]] = {
     "create_inbox_note": CreateInboxNotePayload,
     "propose_write": ProposeWritePayload,
     "propose_delete": ProposeDeletePayload,
-    "save_onboarding_progress": SaveOnboardingProgressPayload,
-    "propose_onboarding_commit": ProposeOnboardingCommitPayload,
     "add_task": AddTaskPayload,
     "list_tasks": ListTasksPayload,
     "complete_task": CompleteTaskPayload,
@@ -316,7 +292,7 @@ class PolicyEngine:
                     effect=PolicyEffect.PREPARE,
                 )
             return decision
-        if tool_name in {"propose_write", "propose_delete", "propose_onboarding_commit"}:
+        if tool_name in {"propose_write", "propose_delete"}:
             return PolicyDecision(tool_name=tool_name, risk=RiskClass.HIGH, effect=PolicyEffect.PREPARE)
         raise PolicyDeniedError(f"herramienta desconocida: {tool_name}")
 
@@ -348,7 +324,6 @@ class ToolGateway:
         vault: VaultRepository,
         skills: SkillsLoader,
         approvals: ApprovalPreparer,
-        onboarding: OnboardingService | None = None,
         tasks: TaskReminderService | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
@@ -357,7 +332,6 @@ class ToolGateway:
         self.vault = vault
         self.skills = skills
         self.approvals = approvals
-        self.onboarding = onboarding or OnboardingService(policy.store)
         self._clock = clock or (lambda: datetime.now(UTC))
         self.tasks = tasks or TaskReminderService(policy.store, clock_fn=self._clock)
 
@@ -391,10 +365,6 @@ class ToolGateway:
         if isinstance(payload, ProposeDeletePayload) and decision.effect is PolicyEffect.PREPARE:
             card = self.approvals.prepare_delete(payload.task_id, payload.source_path, payload.summary)
             return f"PREPARED {card.command_id}"
-        if isinstance(payload, SaveOnboardingProgressPayload):
-            return self._save_onboarding(payload)
-        if isinstance(payload, ProposeOnboardingCommitPayload) and decision.effect is PolicyEffect.PREPARE:
-            return self._propose_onboarding(payload)
         if isinstance(payload, ReadNotePayload):
             note = self.vault.parse_note(Path(payload.source_path))
             raw = resolve_inside_vault(self.vault.vault_root, payload.source_path).read_text(
@@ -482,31 +452,6 @@ class ToolGateway:
         except AgentError as exc:
             raise PolicyDeniedError(str(exc)) from exc
         raise PolicyDeniedError(f"efecto no permitido para {type(payload).__name__}")
-
-    def _save_onboarding(self, payload: SaveOnboardingProgressPayload) -> str:
-        try:
-            patch = OnboardingPatch.model_validate_json(payload.patch_json)
-        except ValidationError as exc:
-            raise PolicyDeniedError("patch de onboarding inválido") from exc
-        observation = self.onboarding.apply_patch(
-            patch,
-            increment_reask=payload.increment_reask,
-        )
-        return observation_json(observation)
-
-    def _propose_onboarding(self, payload: ProposeOnboardingCommitPayload) -> str:
-        current = self.onboarding.state()
-        if current.status is not OnboardingStatus.INTERVIEW_IN_PROGRESS:
-            raise PolicyDeniedError("el onboarding no está en entrevista")
-        if not draft_is_complete(current.draft):
-            raise PolicyDeniedError("el onboarding no está listo para el resumen")
-        bundle = self.onboarding.compile_artifacts(current.draft)
-        card = self.approvals.prepare_onboarding_commit(
-            payload.task_id,
-            bundle,
-            payload.summary,
-        )
-        return f"PREPARED {card.command_id}"
 
     def _prepare_inbox(self, payload: CreateInboxNotePayload) -> str:
         from obsidian_okf_assistant.agent.tools import turn_task_id

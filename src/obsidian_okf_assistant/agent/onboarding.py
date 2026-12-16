@@ -1,4 +1,4 @@
-"""Borrador de onboarding y lote determinista. No escribe el vault al compilar."""
+"""Alta en tres pasos. Python guarda el texto y normaliza el esquema."""
 
 from __future__ import annotations
 
@@ -8,27 +8,50 @@ import json
 import os
 import re
 import tempfile
-from datetime import datetime
+import unicodedata
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from obsidian_okf_assistant.agent.errors import AgentError, ApprovalError
-from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
-from obsidian_okf_assistant.memory.engine import MemoryEngine
-from obsidian_okf_assistant.memory.models import EvidenceRef, SemanticCategory, SemanticRecord
+from obsidian_okf_assistant.agent.errors import ApprovalError
 from obsidian_okf_assistant.vault.models import WriteRequest
+from obsidian_okf_assistant.vault.parse import parse_text
 from obsidian_okf_assistant.vault.repository import VaultRepository
+from obsidian_okf_assistant.vault.validate import ValidationEngine
 
-MAX_REASKS = 2
-ONBOARDING_SOURCE = "_meta/onboarding-bundle"
-_SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-_SECRETS_POLICY = "Los secretos, tokens y contraseñas no se envían al modelo."
-_AUTHORITY = "user_onboarding"
-OnboardingAction = Literal["continue", "advance", "advance_with_defaults", "ready_for_summary"]
+SCHEMA_PATH = "_meta/schema.md"
+OPEN_QUESTION = (
+    "Contame las áreas principales que querés anotar "
+    "y dos o tres ejemplos de notas de esta semana."
+)
+RESUME_LINE = "Cuando quieras, seguimos con el esquema inicial."
+CLARIFY_MESSAGE = "No pude armar el esquema con eso. Nombrá un área y un ejemplo de nota."
+CARD_MESSAGE = "Quedó la tarjeta para guardar el esquema."
+WAITING_MESSAGE = "Ya armé el esquema. Cuando apruebes la tarjeta, queda guardado."
+ASSISTANT_DEFAULTS: dict[str, str] = {"proactivity_level": "reactive", "tone": "directo"}
+_MAX_AREAS = 8
+_MAX_TAGS = 8
+_MAX_RELATIONS = 12
+_SLUG_CHARS = re.compile(r"[^a-z0-9]+")
+_GREETINGS = frozenset(
+    {
+        "hola",
+        "holis",
+        "hey",
+        "hi",
+        "hello",
+        "buenas",
+        "buen dia",
+        "buenos dias",
+        "buenas tardes",
+        "buenas noches",
+        "que tal",
+    }
+)
+_CAPTURE_ACTIONS = frozenset({"propose", "ask_more", "side_task"})
+_REVIEW_ACTIONS = frozenset({"confirm", "revise", "side_task"})
 
 
 class OnboardingStatus(StrEnum):
@@ -41,175 +64,40 @@ class OnboardingStatus(StrEnum):
     COMPLETED = "COMPLETED"
 
 
-class OnboardingBlockId(StrEnum):
-    """Bloques de la entrevista, en el orden en que se recorren."""
+class OnboardingPhase(StrEnum):
+    """Paso de la fase B. Lo conduce Python."""
 
-    DOMAINS = "domains"
-    METHODOLOGY = "methodology"
-    GOALS = "goals"
-    ROUTINES = "routines"
-    STYLE = "style"
-    GOVERNANCE = "governance"
+    CAPTURING = "capturing"
+    REVIEWING = "reviewing"
 
 
-BLOCK_ORDER: tuple[OnboardingBlockId, ...] = (
-    OnboardingBlockId.DOMAINS,
-    OnboardingBlockId.METHODOLOGY,
-    OnboardingBlockId.GOALS,
-    OnboardingBlockId.ROUTINES,
-    OnboardingBlockId.STYLE,
-    OnboardingBlockId.GOVERNANCE,
-)
-
-
-class OperationalRigidity(StrEnum):
-    """Madurez operativa que la entrevista diagnostica."""
-
-    CHAOTIC = "chaotic"
-    SEMI_STRUCTURED = "semi_structured"
-    RIGID = "rigid"
-
-
-class ProactivityLevel(StrEnum):
-    """Cuánto propone el asistente sin que se lo pidan."""
-
-    REACTIVE = "reactive"
-    GENTLE = "gentle"
-    ACCOUNTABILITY = "accountability"
-
-
-_PROACTIVITY_LIMITS: dict[ProactivityLevel, str] = {
-    ProactivityLevel.REACTIVE: (
-        "No escribe ni ofrece nada por iniciativa propia, salvo un pedido o un recordatorio explícito."
-    ),
-    ProactivityLevel.GENTLE: "Puede sugerir un siguiente paso, sin escribir ni avisar por su cuenta.",
-    ProactivityLevel.ACCOUNTABILITY: "Puede recordar lo ya acordado, sin inventar tareas nuevas.",
-}
-
-
-class DomainProfile(BaseModel):
-    """Un ámbito de trabajo del usuario."""
+class SchemaArea(BaseModel):
+    """Un área del esquema, con sus tags ya normalizados."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    slug: str
-    title: str = Field(min_length=1)
-    description: str = ""
-
-    @field_validator("slug")
-    @classmethod
-    def _slug(cls, value: str) -> str:
-        return _require_slug(value)
+    id: str
+    label: str
+    tags: tuple[str, ...] = ()
 
 
-class MethodologyProfile(BaseModel):
-    """Cómo trabaja hoy y qué rigidez propone el asistente."""
+class SchemaRelation(BaseModel):
+    """Relación entre dos tags o áreas que ya están en el borrador."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    rigidity: OperationalRigidity
-    summary: str = ""
+    source: str
+    target: str
+    note: str = ""
 
 
-class GoalEntry(BaseModel):
-    """Una meta nombrada."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    slug: str
-    statement: str = Field(min_length=1)
-    horizon: str = "abierto"
-
-    @field_validator("slug")
-    @classmethod
-    def _slug(cls, value: str) -> str:
-        return _require_slug(value)
-
-
-class RoutineProfile(BaseModel):
-    """Cadencia de captura y revisión."""
+class SchemaDraft(BaseModel):
+    """Borrador que se le muestra a la persona."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    cadence: str = Field(min_length=1)
-    review: str = ""
-    capture: str = ""
-
-
-class StyleProfile(BaseModel):
-    """Tono del asistente y cuánto propone sin que se lo pidan."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    tone: str = Field(min_length=1)
-    language: str = "es"
-    verbosity: str = "media"
-    proactivity_level: ProactivityLevel = ProactivityLevel.REACTIVE
-
-
-class GovernanceProfile(BaseModel):
-    """Quién aprueba y qué no puede salir del vault."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    approval: str = Field(min_length=1)
-    secrets_policy: str = _SECRETS_POLICY
-    constraints: tuple[str, ...] = ()
-
-
-class OnboardingDraft(BaseModel):
-    """Lo que la entrevista ya entendió. Ausente no es lo mismo que vacío."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    domains: tuple[DomainProfile, ...] = ()
-    methodology: MethodologyProfile | None = None
-    goals: tuple[GoalEntry, ...] = ()
-    routines: RoutineProfile | None = None
-    style: StyleProfile | None = None
-    governance: GovernanceProfile | None = None
-
-
-class OnboardingPatch(BaseModel):
-    """Bloques que este turno aporta. Los que no vienen no se tocan."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    domains: tuple[DomainProfile, ...] | None = None
-    methodology: MethodologyProfile | None = None
-    goals: tuple[GoalEntry, ...] | None = None
-    routines: RoutineProfile | None = None
-    style: StyleProfile | None = None
-    governance: GovernanceProfile | None = None
-
-
-class ReaskCount(BaseModel):
-    """Repreguntas ya usadas, una por bloque."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    domains: int = 0
-    methodology: int = 0
-    goals: int = 0
-    routines: int = 0
-    style: int = 0
-    governance: int = 0
-
-    def value(self, block: OnboardingBlockId) -> int:
-        counts = {
-            OnboardingBlockId.DOMAINS: self.domains,
-            OnboardingBlockId.METHODOLOGY: self.methodology,
-            OnboardingBlockId.GOALS: self.goals,
-            OnboardingBlockId.ROUTINES: self.routines,
-            OnboardingBlockId.STYLE: self.style,
-            OnboardingBlockId.GOVERNANCE: self.governance,
-        }
-        return counts[block]
-
-    def incremented(self, block: OnboardingBlockId) -> ReaskCount:
-        data = self.model_dump()
-        data[block.value] = self.value(block) + 1
-        return ReaskCount.model_validate(data)
+    areas: tuple[SchemaArea, ...] = ()
+    relations: tuple[SchemaRelation, ...] = ()
 
 
 class OnboardingState(BaseModel):
@@ -218,181 +106,97 @@ class OnboardingState(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     status: OnboardingStatus = OnboardingStatus.NOT_STARTED
-    draft: OnboardingDraft = Field(default_factory=OnboardingDraft)
-    current_block: OnboardingBlockId = OnboardingBlockId.DOMAINS
-    completed_blocks: tuple[OnboardingBlockId, ...] = ()
-    reask_count: ReaskCount = Field(default_factory=ReaskCount)
-
-
-class OnboardingProgressObservation(BaseModel):
-    """Lo que el modelo recibe después de guardar el borrador."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    status: OnboardingStatus
-    current_block: OnboardingBlockId
-    completed_blocks: tuple[OnboardingBlockId, ...]
-    missing_fields: tuple[str, ...]
-    reask_count: ReaskCount
-    ready_for_summary: bool
-    action: OnboardingAction
-
-
-class NoteFile(BaseModel):
-    """Una nota del lote, todavía sin escribir."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    path: str
-    content: str
-
-
-class YamlFile(BaseModel):
-    """Un YAML de ``.assistant/``, todavía sin escribir."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: str
-    content: str
-
-
-class SeedFact(BaseModel):
-    """Hecho inicial. ``authority`` no sale de una variable de entorno."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    fact_id: str
-    scope: str
-    category: SemanticCategory
-    text: str
-    authority: str = _AUTHORITY
+    phase: OnboardingPhase = OnboardingPhase.CAPTURING
+    raw_inputs: tuple[str, ...] = ()
+    draft: SchemaDraft = Field(default_factory=SchemaDraft)
+    pending_card_id: str | None = None
 
 
 class OnboardingCommitBundle(BaseModel):
-    """Lote listo para una sola tarjeta."""
+    """Lote de la tarjeta. Todavía no se escribe."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    notes: tuple[NoteFile, ...]
-    yaml_files: tuple[YamlFile, ...]
-    facts: tuple[SeedFact, ...]
-    unified_diff: str
-    payload_hash: str
+    schema_markdown: str
+    assistant_yaml_updates: dict[str, str]
+    summary: str
 
     def canonical(self) -> dict[str, object]:
         return {
-            "facts": [item.model_dump(mode="json") for item in self.facts],
-            "notes": [item.model_dump(mode="json") for item in self.notes],
-            "yaml": [item.model_dump(mode="json") for item in self.yaml_files],
+            "assistant_yaml_updates": dict(sorted(self.assistant_yaml_updates.items())),
+            "schema_markdown": self.schema_markdown,
+            "summary": self.summary,
         }
 
 
-class OnboardingService:
-    """Aplica el patch y compila. La escritura del lote no vive acá."""
-
-    def __init__(self, store: SQLiteRuntimeStore) -> None:
-        self.store = store
-
-    def state(self) -> OnboardingState:
-        return self.store.get_onboarding_state()
-
-    def apply_patch(
-        self,
-        patch: OnboardingPatch,
-        *,
-        increment_reask: bool = False,
-    ) -> OnboardingProgressObservation:
-        current = self.state()
-        nxt, observation = reduce_onboarding(
-            current,
-            patch,
-            increment_reask=increment_reask,
-        )
-        self.store.save_onboarding_state(nxt)
-        return observation
-
-    def compile_artifacts(self, draft: OnboardingDraft) -> OnboardingCommitBundle:
-        return compile_artifacts(draft)
+def normalize_slug(text: str) -> str:
+    """Minúsculas, sin acentos, solo ``[a-z0-9-]``."""
+    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    cleaned = _SLUG_CHARS.sub("-", ascii_text.casefold()).strip("-")
+    return cleaned
 
 
-def reduce_onboarding(
-    state: OnboardingState,
-    patch: OnboardingPatch,
-    *,
-    increment_reask: bool = False,
-) -> tuple[OnboardingState, OnboardingProgressObservation]:
-    """Actualiza cualquier bloque presente y avanza al primer hueco."""
-    draft = _merge(state.draft, patch)
-    counts = state.reask_count
-    started = state.current_block
-    used_defaults = False
-    if increment_reask:
-        counts = counts.incremented(started)
-        if counts.value(started) >= MAX_REASKS and not _complete(draft, started):
-            draft = _fill(draft, started)
-            used_defaults = True
-    completed = tuple(block for block in BLOCK_ORDER if _complete(draft, block))
-    pending = [block for block in BLOCK_ORDER if block not in completed]
-    ready = not pending
-    current = BLOCK_ORDER[-1] if ready else pending[0]
-    if used_defaults:
-        action: OnboardingAction = "advance_with_defaults"
-    elif ready:
-        action = "ready_for_summary"
-    elif current is not started:
-        action = "advance"
-    else:
-        action = "continue"
-    nxt = OnboardingState(
-        status=state.status,
-        draft=draft,
-        current_block=current,
-        completed_blocks=completed,
-        reask_count=counts,
+def normalize_schema_draft(raw_areas: object, raw_relations: object) -> SchemaDraft:
+    """Deduplica, descarta extremos inválidos y aplica los topes."""
+    areas: list[SchemaArea] = []
+    seen_ids: set[str] = set()
+    if isinstance(raw_areas, list):
+        for item in raw_areas:
+            area = _area_from(item)
+            if area is None or area.id in seen_ids or len(areas) >= _MAX_AREAS:
+                continue
+            seen_ids.add(area.id)
+            areas.append(area)
+    known = set(seen_ids)
+    for area in areas:
+        known.update(area.tags)
+    relations: list[SchemaRelation] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    if isinstance(raw_relations, list):
+        for item in raw_relations:
+            relation = _relation_from(item, known)
+            if relation is None or len(relations) >= _MAX_RELATIONS:
+                continue
+            pair = (relation.source, relation.target)
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            relations.append(relation)
+    return SchemaDraft(areas=tuple(areas), relations=tuple(relations))
+
+
+def render_schema_tree(draft: SchemaDraft) -> str:
+    """Árbol en texto plano. Sin jerga de archivos ni de configuración."""
+    lines = ["Esquema inicial propuesto para tus notas:", ""]
+    if not draft.areas:
+        lines.append("Todavía no hay áreas.")
+        lines.append("")
+    for area in draft.areas:
+        lines.append(f"📂 {area.label}")
+        if not area.tags:
+            lines.append("  • sin temas")
+        for tag in area.tags:
+            others = _related_labels(draft, tag)
+            if others:
+                joined = ", ".join(f"#{item}" for item in others)
+                lines.append(f"  • #{tag}  ↔  relacionado con {joined}")
+            else:
+                lines.append(f"  • #{tag}")
+        lines.append("")
+    lines.append("¿Qué sacarías, agregarías o cambiarías? Si te cierra así, decime 'listo'.")
+    return "\n".join(lines)
+
+
+def compile_onboarding_bundle(draft: SchemaDraft) -> OnboardingCommitBundle:
+    """Arma la nota semilla y los dos ajustes de tono. No escribe."""
+    markdown = _schema_markdown(draft)
+    ValidationEngine().require(parse_text(SCHEMA_PATH, markdown))
+    labels = ", ".join(area.label for area in draft.areas) or "sin áreas"
+    return OnboardingCommitBundle(
+        schema_markdown=markdown,
+        assistant_yaml_updates=dict(ASSISTANT_DEFAULTS),
+        summary=f"Esquema inicial: {labels}",
     )
-    observation = OnboardingProgressObservation(
-        status=state.status,
-        current_block=current,
-        completed_blocks=completed,
-        missing_fields=_missing(draft, current),
-        reask_count=counts,
-        ready_for_summary=ready,
-        action=action,
-    )
-    return nxt, observation
-
-
-def compile_artifacts(draft: OnboardingDraft) -> OnboardingCommitBundle:
-    """Mismos bytes para el mismo borrador. No lee el entorno."""
-    if not draft_is_complete(draft):
-        raise AgentError("el borrador no está completo")
-    scope = _primary_scope(draft)
-    notes = (
-        NoteFile(path="_meta/domains.md", content=_domains_md(draft, scope)),
-        NoteFile(path="_meta/goals.md", content=_goals_md(draft, scope)),
-        NoteFile(path="_meta/routines.md", content=_routines_md(draft, scope)),
-        NoteFile(path="_meta/profile.md", content=_profile_md(draft, scope)),
-    )
-    yaml_files = (
-        YamlFile(name="assistant.yaml", content=_dump_yaml(_assistant_doc(draft))),
-        YamlFile(name="vault_config.yaml", content=_dump_yaml(_vault_doc(draft))),
-        YamlFile(name="governance.yaml", content=_dump_yaml(_governance_doc(draft))),
-    )
-    facts = tuple(sorted(_facts(draft, scope), key=lambda item: item.fact_id))
-    bundle = OnboardingCommitBundle(
-        notes=notes,
-        yaml_files=yaml_files,
-        facts=facts,
-        unified_diff="",
-        payload_hash="",
-    )
-    diff = _bundle_diff(bundle)
-    digest = canonical_hash(bundle.canonical())
-    return bundle.model_copy(update={"unified_diff": diff, "payload_hash": digest})
-
-
-def draft_is_complete(draft: OnboardingDraft) -> bool:
-    return all(_complete(draft, block) for block in BLOCK_ORDER)
 
 
 def canonical_hash(canonical: dict[str, object]) -> str:
@@ -400,405 +204,252 @@ def canonical_hash(canonical: dict[str, object]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def observation_json(observation: OnboardingProgressObservation) -> str:
-    payload = {
-        "action": observation.action,
-        "completed_blocks": [item.value for item in observation.completed_blocks],
-        "current_block": observation.current_block.value,
-        "missing_fields": list(observation.missing_fields),
-        "ok": True,
-        "ready_for_summary": observation.ready_for_summary,
-        "reask_count": observation.reask_count.model_dump(mode="json"),
-        "status": observation.status.value,
-    }
-    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
-
-
-def render_onboarding_block(state: OnboardingState) -> str:
-    """Entra al bloque dinámico. No se pega al prefijo estático."""
-    missing = ",".join(_missing(state.draft, state.current_block))
-    completed = ",".join(item.value for item in state.completed_blocks)
-    line = (
-        "[ONBOARDING_STATE: "
-        f"status={state.status.value} "
-        f"current_block={state.current_block.value} "
-        f"completed={completed} "
-        f"missing={missing} "
-        f"reask_count={state.reask_count.value(state.current_block)}] "
-        "Cargá la skill onboarding-interview con load_skill. "
-        "No pidas secretos, tokens ni contraseñas."
-    )
-    if state.status is OnboardingStatus.AWAITING_CONFIRMATION:
-        return f"{line} La tarjeta del lote espera aprobación humana."
-    return line
-
-
-def publish_onboarding_commit(
-    vault: VaultRepository,
-    memory: MemoryEngine,
-    payload: dict[str, object],
-    created_at: datetime,
-) -> None:
-    """Escribe el lote recién después de la tarjeta. Un fallo deja el consumo en UNCERTAIN."""
-    canonical = payload.get("canonical")
-    if not isinstance(canonical, dict):
-        raise ApprovalError("falta canonical")
-    for note in _rows(canonical.get("notes"), "notes"):
-        vault.write_note_atomic(
-            WriteRequest(
-                source_path=_text(note, "path"),
-                content=_text(note, "content"),
-                expected_sha256=None,
-            )
-        )
-    for document in _rows(canonical.get("yaml"), "yaml"):
-        _write_yaml(vault.assistant_data_dir, document)
-    stamp = _stamp(created_at)
-    for fact in _rows(canonical.get("facts"), "facts"):
-        memory.record_semantic(
-            SemanticRecord(
-                fact_id=_text(fact, "fact_id"),
-                namespace="session",
-                scope=_text(fact, "scope"),
-                category=SemanticCategory(_text(fact, "category")),
-                text=_text(fact, "text"),
-                evidence=(
-                    EvidenceRef(kind="authority", ref_id=_text(fact, "authority")),
-                ),
-                created_at=stamp,
-            )
-        )
-
-
-def _merge(draft: OnboardingDraft, patch: OnboardingPatch) -> OnboardingDraft:
-    data = draft.model_dump()
-    data.update(patch.model_dump(exclude_none=True))
-    return OnboardingDraft.model_validate(data)
-
-
-def _complete(draft: OnboardingDraft, block: OnboardingBlockId) -> bool:
-    if block is OnboardingBlockId.DOMAINS:
-        return len(draft.domains) > 0
-    if block is OnboardingBlockId.METHODOLOGY:
-        return draft.methodology is not None
-    if block is OnboardingBlockId.GOALS:
-        return len(draft.goals) > 0
-    if block is OnboardingBlockId.ROUTINES:
-        return draft.routines is not None
-    if block is OnboardingBlockId.STYLE:
-        return draft.style is not None
-    return draft.governance is not None
-
-
-def _missing(draft: OnboardingDraft, block: OnboardingBlockId) -> tuple[str, ...]:
-    if _complete(draft, block):
-        return ()
-    names = {
-        OnboardingBlockId.DOMAINS: "domains",
-        OnboardingBlockId.METHODOLOGY: "rigidity",
-        OnboardingBlockId.GOALS: "statement",
-        OnboardingBlockId.ROUTINES: "cadence",
-        OnboardingBlockId.STYLE: "tone",
-        OnboardingBlockId.GOVERNANCE: "approval",
-    }
-    return (names[block],)
-
-
-def _fill(draft: OnboardingDraft, block: OnboardingBlockId) -> OnboardingDraft:
-    if block is OnboardingBlockId.DOMAINS:
-        return draft.model_copy(
-            update={
-                "domains": (
-                    DomainProfile(slug="personal", title="TBD", description="TBD"),
-                )
-            }
-        )
-    if block is OnboardingBlockId.METHODOLOGY:
-        return draft.model_copy(
-            update={
-                "methodology": MethodologyProfile(
-                    rigidity=OperationalRigidity.SEMI_STRUCTURED,
-                    summary="TBD",
-                )
-            }
-        )
-    if block is OnboardingBlockId.GOALS:
-        return draft.model_copy(
-            update={"goals": (GoalEntry(slug="pendiente", statement="TBD"),)}
-        )
-    if block is OnboardingBlockId.ROUTINES:
-        return draft.model_copy(update={"routines": RoutineProfile(cadence="TBD")})
-    if block is OnboardingBlockId.STYLE:
-        return draft.model_copy(update={"style": StyleProfile(tone="directo")})
-    return draft.model_copy(
-        update={"governance": GovernanceProfile(approval="human", secrets_policy=_SECRETS_POLICY)}
-    )
-
-
-def _primary_scope(draft: OnboardingDraft) -> str:
-    if draft.domains:
-        return draft.domains[0].slug
-    return "personal"
-
-
-def _domains_md(draft: OnboardingDraft, scope: str) -> str:
-    lines = [_front(scope), "# Dominios", ""]
-    for domain in sorted(draft.domains, key=lambda item: item.slug):
-        lines.extend([f"## {domain.title}", "", f"slug: {domain.slug}", "", domain.description, ""])
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def _goals_md(draft: OnboardingDraft, scope: str) -> str:
-    lines = [_front(scope), "# Metas", ""]
-    for goal in sorted(draft.goals, key=lambda item: item.slug):
-        lines.extend([f"## {goal.statement}", "", f"slug: {goal.slug}", f"horizonte: {goal.horizon}", ""])
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def _routines_md(draft: OnboardingDraft, scope: str) -> str:
-    routine = draft.routines
-    if routine is None:
-        raise AgentError("falta la rutina")
-    body = "\n".join(
-        [
-            _front(scope),
-            "# Rutinas",
-            "",
-            f"Cadencia: {routine.cadence}",
-            f"Revisión: {routine.review}",
-            f"Captura: {routine.capture}",
-            "",
-        ]
-    )
-    return body
-
-
-def _profile_md(draft: OnboardingDraft, scope: str) -> str:
-    method = draft.methodology
-    style = draft.style
-    governance = draft.governance
-    if method is None or style is None or governance is None:
-        raise AgentError("falta el perfil")
-    constraints = "\n".join(f"- {item}" for item in governance.constraints) or "- ninguna"
-    return (
-        f"{_front(scope)}\n"
-        "# Perfil\n\n"
-        f"## Metodología\n\n{method.rigidity.value}\n\n{method.summary}\n\n"
-        f"## Estilo\n\nTono: {style.tone}\nIdioma: {style.language}\n"
-        f"Verbosidad: {style.verbosity}\n"
-        f"Proactividad: {style.proactivity_level.value}\n\n"
-        f"## Límites de interacción\n\n{_PROACTIVITY_LIMITS[style.proactivity_level]}\n\n"
-        f"## Gobernanza\n\nAprobación: {governance.approval}\n"
-        f"{governance.secrets_policy}\n\n{constraints}\n"
-    )
-
-
-def _assistant_doc(draft: OnboardingDraft) -> dict[str, object]:
-    style = draft.style
-    return {
-        "domains": [item.slug for item in sorted(draft.domains, key=lambda item: item.slug)],
-        "language": "es" if style is None else style.language,
-        "proactivity_level": ProactivityLevel.REACTIVE.value
-        if style is None
-        else style.proactivity_level.value,
-        "tone": "directo" if style is None else style.tone,
-        "verbosity": "media" if style is None else style.verbosity,
-        "version": "1.0",
-    }
-
-
-def _vault_doc(draft: OnboardingDraft) -> dict[str, object]:
-    return {
-        "domains": [
-            {"description": item.description, "slug": item.slug, "title": item.title}
-            for item in sorted(draft.domains, key=lambda item: item.slug)
-        ]
-    }
-
-
-def _governance_doc(draft: OnboardingDraft) -> dict[str, object]:
-    method = draft.methodology
-    governance = draft.governance
-    return {
-        "approval": "human" if governance is None else governance.approval,
-        "constraints": [] if governance is None else list(governance.constraints),
-        "rigidity": "semi_structured" if method is None else method.rigidity.value,
-        "secrets_policy": _SECRETS_POLICY if governance is None else governance.secrets_policy,
-    }
-
-
-def _style_preference(style: StyleProfile) -> str:
-    limit = _PROACTIVITY_LIMITS[style.proactivity_level]
-    return (
-        f"Tono {style.tone}. Idioma {style.language}. "
-        f"Verbosidad {style.verbosity}. Proactividad {style.proactivity_level.value}. {limit}"
-    )
-
-
-def _facts(draft: OnboardingDraft, scope: str) -> list[SeedFact]:
-    found: list[SeedFact] = []
-    for domain in draft.domains:
-        found.append(
-            SeedFact(
-                fact_id=f"onboarding-domain-{domain.slug}",
-                scope=domain.slug,
-                category=SemanticCategory.FACT,
-                text=f"Dominio {domain.title}: {domain.description}",
-            )
-        )
-    method = draft.methodology
-    if method is not None:
-        found.append(
-            SeedFact(
-                fact_id="onboarding-methodology",
-                scope=scope,
-                category=SemanticCategory.DECISION,
-                text=f"Metodología {method.rigidity.value}: {method.summary}",
-            )
-        )
-    for goal in draft.goals:
-        found.append(
-            SeedFact(
-                fact_id=f"onboarding-goal-{goal.slug}",
-                scope=scope,
-                category=SemanticCategory.FACT,
-                text=f"Meta {goal.statement}",
-            )
-        )
-    routine = draft.routines
-    if routine is not None:
-        found.append(
-            SeedFact(
-                fact_id="onboarding-routine",
-                scope=scope,
-                category=SemanticCategory.USER_PREFERENCE,
-                text=f"Rutina {routine.cadence}. Revisión {routine.review}. Captura {routine.capture}.",
-            )
-        )
-    style = draft.style
-    if style is not None:
-        found.append(
-            SeedFact(
-                fact_id="onboarding-style",
-                scope=scope,
-                category=SemanticCategory.USER_PREFERENCE,
-                text=_style_preference(style),
-            )
-        )
-    governance = draft.governance
-    if governance is not None:
-        found.append(
-            SeedFact(
-                fact_id="onboarding-governance",
-                scope=scope,
-                category=SemanticCategory.DECISION,
-                text=f"La aprobación queda en {governance.approval}.",
-            )
-        )
-        found.append(
-            SeedFact(
-                fact_id="onboarding-policy-secrets",
-                scope=scope,
-                category=SemanticCategory.POLICY_CONSTRAINT,
-                text=governance.secrets_policy,
-            )
-        )
-        for index, constraint in enumerate(governance.constraints, start=1):
-            found.append(
-                SeedFact(
-                    fact_id=f"onboarding-constraint-{index}",
-                    scope=scope,
-                    category=SemanticCategory.BUSINESS_CONSTRAINT,
-                    text=constraint,
-                )
-            )
-    return found
-
-
-def _bundle_diff(bundle: OnboardingCommitBundle) -> str:
-    chunks: list[str] = []
-    for note in bundle.notes:
-        chunks.append(_diff(note.path, note.content))
-    for document in bundle.yaml_files:
-        chunks.append(_diff(f".assistant/{document.name}", document.content))
-    return "".join(chunks)
-
-
-def _diff(path: str, content: str) -> str:
-    lines = difflib.unified_diff(
-        [],
-        content.splitlines(keepends=True),
-        fromfile="/dev/null",
-        tofile=path,
-    )
-    return "".join(lines)
-
-
-def _front(scope: str) -> str:
-    return f"---\ntype: note\nscope: {scope}\n---\n"
-
-
-def _dump_yaml(document: dict[str, object]) -> str:
-    rendered = yaml.safe_dump(document, allow_unicode=True, sort_keys=True)
-    if not isinstance(rendered, str):
-        raise AgentError("no se pudo serializar el yaml")
-    if not rendered.endswith("\n"):
-        return f"{rendered}\n"
-    return rendered
-
-
-def _write_yaml(directory: Path, document: dict[str, object]) -> None:
-    name = _text(document, "name")
-    if name != Path(name).name or not name.endswith(".yaml"):
-        raise ApprovalError(f"yaml inválido: {name}")
-    directory.mkdir(parents=True, exist_ok=True)
-    _atomic_write(directory / name, _text(document, "content").encode("utf-8"))
-
-
-def _atomic_write(destination: Path, data: bytes) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    fd, raw_name = tempfile.mkstemp(dir=destination.parent, prefix=".onboarding-", suffix=".tmp")
-    tmp = Path(raw_name)
+def coerce_stored_onboarding(raw: str) -> OnboardingState:
+    """Un JSON de los seis bloques no rompe la lectura."""
     try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, destination)
-    except OSError as exc:
-        if tmp.exists():
-            tmp.unlink()
-        raise ApprovalError(f"no se pudo escribir {destination.name}") from exc
+        return OnboardingState.model_validate_json(raw)
+    except ValidationError:
+        if _stored_status(raw) is OnboardingStatus.COMPLETED:
+            return OnboardingState(
+                status=OnboardingStatus.COMPLETED,
+                phase=OnboardingPhase.REVIEWING,
+            )
+        return OnboardingState(
+            status=OnboardingStatus.INFRA_READY,
+            phase=OnboardingPhase.CAPTURING,
+        )
 
 
-def _rows(value: object, label: str) -> list[dict[str, object]]:
-    if not isinstance(value, list):
-        raise ApprovalError(f"falta {label}")
-    rows: list[dict[str, object]] = []
-    for item in value:
-        if not isinstance(item, dict):
-            raise ApprovalError(f"{label} inválido")
-        parsed: dict[str, object] = {}
-        for key, inner in item.items():
-            if not isinstance(key, str):
-                raise ApprovalError(f"{label} inválido")
-            parsed[key] = inner
-        rows.append(parsed)
-    return rows
+def onboarding_opening(state: OnboardingState) -> str:
+    """Primer mensaje del puente. No usa el modelo."""
+    if state.status is OnboardingStatus.AWAITING_CONFIRMATION:
+        return WAITING_MESSAGE
+    if state.phase is OnboardingPhase.REVIEWING and state.draft.areas:
+        return render_schema_tree(state.draft)
+    return OPEN_QUESTION
 
 
-def _text(row: dict[str, object], key: str) -> str:
-    value = row.get(key)
+def is_short_greeting(text: str) -> bool:
+    folded = _plain(text)
+    return folded in _GREETINGS
+
+
+def parse_schema_json(raw: str, *, reviewing: bool) -> dict[str, object] | None:
+    """Acepta el objeto del modelo si la acción corresponde a la fase."""
+    text = _unwrap_json(raw)
+    try:
+        loaded = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(loaded, dict):
+        return None
+    action = loaded.get("action")
+    allowed = _REVIEW_ACTIONS if reviewing else _CAPTURE_ACTIONS
+    if not isinstance(action, str) or action not in allowed:
+        return None
+    parsed: dict[str, object] = {}
+    for key, value in loaded.items():
+        if isinstance(key, str):
+            parsed[key] = value
+    return parsed
+
+
+def publish_schema_commit(vault: VaultRepository, payload: dict[str, object]) -> None:
+    """Escribe la nota y los dos ajustes. Lo llama la tarjeta, no el modelo."""
+    content = _required(payload, "schema_markdown")
+    updates = payload.get("assistant_yaml_updates")
+    if not isinstance(updates, dict):
+        raise ApprovalError("faltan los ajustes de assistant.yaml")
+    expected = payload.get("expected_sha256")
+    expected_hash = expected if isinstance(expected, str) and expected != "" else None
+    vault.write_note_atomic(
+        WriteRequest(
+            source_path=SCHEMA_PATH,
+            content=content,
+            expected_sha256=expected_hash,
+        )
+    )
+    clean = {
+        str(key): str(value)
+        for key, value in updates.items()
+        if isinstance(key, str) and isinstance(value, str)
+    }
+    _merge_assistant_yaml(vault.assistant_data_dir / "assistant.yaml", clean)
+
+
+def schema_diff(vault: VaultRepository, content: str) -> tuple[str, str | None]:
+    """Diff contra el archivo actual y su hash, si existe."""
+    destination = vault.vault_root / SCHEMA_PATH
+    if destination.is_file():
+        current = destination.read_text(encoding="utf-8")
+        expected = hashlib.sha256(destination.read_bytes()).hexdigest()
+    else:
+        current = ""
+        expected = None
+    diff = "".join(
+        difflib.unified_diff(
+            current.splitlines(keepends=True),
+            content.splitlines(keepends=True),
+            fromfile=SCHEMA_PATH,
+            tofile=SCHEMA_PATH,
+        )
+    )
+    return diff, expected
+
+
+def _area_from(item: object) -> SchemaArea | None:
+    if isinstance(item, str):
+        label = item.strip()
+        slug = normalize_slug(label)
+        if slug == "" or label == "":
+            return None
+        return SchemaArea(id=slug, label=label, tags=())
+    if not isinstance(item, dict):
+        return None
+    label = _first_text(item, ("label", "nombre", "name", "title", "id"))
+    slug = normalize_slug(_first_text(item, ("id", "slug")) or label)
+    if slug == "" or label == "":
+        return None
+    tags: list[str] = []
+    raw_tags = item.get("tags", item.get("temas", ()))
+    if isinstance(raw_tags, list):
+        for tag in raw_tags:
+            if not isinstance(tag, str):
+                continue
+            cleaned = normalize_slug(tag.lstrip("#"))
+            if cleaned == "" or cleaned in tags or len(tags) >= _MAX_TAGS:
+                continue
+            tags.append(cleaned)
+    return SchemaArea(id=slug, label=label, tags=tuple(tags))
+
+
+def _relation_from(item: object, known: set[str]) -> SchemaRelation | None:
+    if not isinstance(item, dict):
+        return None
+    source = normalize_slug(_first_text(item, ("source", "from", "origen")))
+    target = normalize_slug(_first_text(item, ("target", "to", "destino")))
+    if source == "" or target == "" or source == target:
+        return None
+    if source not in known or target not in known:
+        return None
+    return SchemaRelation(
+        source=source,
+        target=target,
+        note=_first_text(item, ("note", "nota")),
+    )
+
+
+def _related_labels(draft: SchemaDraft, tag: str) -> tuple[str, ...]:
+    found: list[str] = []
+    for relation in draft.relations:
+        other = ""
+        if relation.source == tag:
+            other = relation.target
+        elif relation.target == tag:
+            other = relation.source
+        if other and other not in found:
+            found.append(other)
+    return tuple(found)
+
+
+def _schema_markdown(draft: SchemaDraft) -> str:
+    tags: list[str] = []
+    for area in draft.areas:
+        for tag in area.tags:
+            if tag not in tags:
+                tags.append(tag)
+    front = yaml.safe_dump(
+        {"type": "index", "tags": tags},
+        allow_unicode=True,
+        sort_keys=False,
+    ).strip()
+    lines = ["---", front, "---", "", "# Esquema", ""]
+    for area in draft.areas:
+        lines.extend([f"## {area.label}", ""])
+        for tag in area.tags:
+            lines.append(f"#{tag}")
+        if area.tags:
+            lines.append("")
+    if draft.relations:
+        lines.extend(["## Relaciones", ""])
+        for relation in draft.relations:
+            note = f" {relation.note}" if relation.note else ""
+            lines.append(f"#{relation.source} se relaciona con [[{relation.target}]].{note}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _unwrap_json(raw: str) -> str:
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = [line for line in text.splitlines() if not line.strip().startswith("```")]
+        text = "\n".join(lines).strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start >= 0 and end > start:
+        return text[start : end + 1]
+    return text
+
+
+def _stored_status(raw: str) -> OnboardingStatus | None:
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(loaded, dict):
+        return None
+    status = loaded.get("status")
+    if not isinstance(status, str):
+        return None
+    try:
+        return OnboardingStatus(status)
+    except ValueError:
+        return None
+
+
+def _plain(text: str) -> str:
+    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    cleaned = "".join(char if char.isalnum() or char.isspace() else " " for char in ascii_text)
+    return " ".join(cleaned.casefold().split())
+
+
+def _first_text(raw: dict[str, object], keys: tuple[str, ...]) -> str:
+    for key in keys:
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _required(payload: dict[str, object], key: str) -> str:
+    value = payload.get(key)
     if not isinstance(value, str) or value == "":
         raise ApprovalError(f"falta {key}")
     return value
 
 
-def _stamp(value: datetime) -> str:
-    return value.isoformat(timespec="seconds")
+def _merge_assistant_yaml(path: Path, updates: dict[str, str]) -> None:
+    current: dict[str, object] = {}
+    if path.is_file():
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            for key, value in loaded.items():
+                if isinstance(key, str):
+                    current[key] = value
+    for key, value in updates.items():
+        current[key] = value
+    text = yaml.safe_dump(current, allow_unicode=True, sort_keys=True)
+    _atomic_write(path, text)
 
 
-def _require_slug(value: str) -> str:
-    if _SLUG.fullmatch(value) is None:
-        raise ValueError("slug inválido")
-    return value
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(temporary, path)
+    except OSError as exc:
+        if Path(temporary).exists():
+            Path(temporary).unlink()
+        raise ApprovalError(f"no se pudo escribir {path.name}") from exc

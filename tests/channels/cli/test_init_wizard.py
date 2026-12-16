@@ -12,10 +12,10 @@ import yaml
 from rich.console import Console
 
 from obsidian_okf_assistant.agent.onboarding import (
-    DomainProfile,
-    OnboardingPatch,
-    OnboardingService,
+    OnboardingState,
     OnboardingStatus,
+    SchemaArea,
+    SchemaDraft,
 )
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
 from obsidian_okf_assistant.channels.cli.app import _telegram_check_command
@@ -118,10 +118,12 @@ def test_rerun_keeps_unrelated_env_and_interview_until_reset(tmp_path: Path) -> 
     env.write_text(env.read_text(encoding="utf-8") + "CUSTOM=keep\n", encoding="utf-8")
     store = SQLiteRuntimeStore(tmp_path / ".assistant" / "runtime.sqlite3")
     try:
-        OnboardingService(store).apply_patch(
-            OnboardingPatch(domains=(DomainProfile(slug="trabajo", title="Trabajo"),))
+        store.save_onboarding_state(
+            OnboardingState(
+                status=OnboardingStatus.INTERVIEW_IN_PROGRESS,
+                draft=SchemaDraft(areas=(SchemaArea(id="trabajo", label="Trabajo"),)),
+            )
         )
-        store.set_onboarding_status(OnboardingStatus.INTERVIEW_IN_PROGRESS)
     finally:
         store.close()
     governance = (tmp_path / ".assistant" / "governance.yaml").read_bytes()
@@ -134,7 +136,7 @@ def test_rerun_keeps_unrelated_env_and_interview_until_reset(tmp_path: Path) -> 
     try:
         state = store.get_onboarding_state()
         assert state.status is OnboardingStatus.INTERVIEW_IN_PROGRESS
-        assert state.draft.domains[0].slug == "trabajo"
+        assert state.draft.areas[0].id == "trabajo"
     finally:
         store.close()
 
@@ -143,7 +145,7 @@ def test_rerun_keeps_unrelated_env_and_interview_until_reset(tmp_path: Path) -> 
     try:
         state = store.get_onboarding_state()
         assert state.status is OnboardingStatus.INFRA_READY
-        assert state.draft.domains == ()
+        assert state.draft.areas == ()
     finally:
         store.close()
     assert "CUSTOM=keep" in env.read_text(encoding="utf-8")

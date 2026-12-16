@@ -168,22 +168,6 @@ def build_agent_tools(gateway: ToolGateway) -> list[Callable[..., str]]:
             source_path=source_path,
         )
 
-    def save_onboarding_progress(patch_json: str, increment_reask: bool = False) -> str:
-        """Actualiza el borrador de la entrevista. No escribe notas ni YAML."""
-        return _call(
-            gateway,
-            "save_onboarding_progress",
-            {"patch_json": patch_json, "increment_reask": increment_reask},
-        )
-
-    def propose_onboarding_commit(task_id: str, summary: str) -> str:
-        """Prepara la tarjeta única del lote. No escribe el vault."""
-        return _call(
-            gateway,
-            "propose_onboarding_commit",
-            {"task_id": _active_task(task_id), "summary": summary},
-        )
-
     def add_task(title: str, scope: str = "personal", notes: str = "") -> str:
         """Anota un pendiente operativo. No escribe el vault."""
         return _call(
@@ -247,8 +231,6 @@ def build_agent_tools(gateway: ToolGateway) -> list[Callable[..., str]]:
         create_inbox_note,
         propose_write,
         propose_delete,
-        save_onboarding_progress,
-        propose_onboarding_commit,
         add_task,
         list_tasks,
         complete_task,

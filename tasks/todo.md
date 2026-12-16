@@ -708,7 +708,7 @@ Criterios de aceptación:
 
 ## OB2-T1 — Esquema, normalización y estado tolerante
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de OB-T4. Reemplaza el borrador de seis bloques.
 
@@ -735,7 +735,7 @@ uv run pytest tests/agent/test_onboarding_models.py
 
 ## OB2-T2 — Conductor, tarjeta y desvío
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de OB2-T1.
 
@@ -763,7 +763,7 @@ uv run pytest tests/agent/test_onboarding_runtime.py
 
 ## OB2-T3 — Tests offline de punta a punta
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de OB2-T2.
 

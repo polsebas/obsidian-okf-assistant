@@ -1,202 +1,235 @@
-"""Borrador, válvula de repreguntas y lote determinista. Sin modelo."""
+"""Esquema del alta: normalización, árbol y nota semilla. Sin modelo."""
 
 from __future__ import annotations
 
+import json
+import sqlite3
 from pathlib import Path
 
 import pytest
-import yaml
-from pydantic import ValidationError
 
-from obsidian_okf_assistant.agent.errors import AgentError
+from obsidian_okf_assistant.agent.errors import ApprovalError
 from obsidian_okf_assistant.agent.onboarding import (
-    BLOCK_ORDER,
-    DomainProfile,
-    GoalEntry,
-    GovernanceProfile,
-    MethodologyProfile,
-    OnboardingBlockId,
-    OnboardingDraft,
-    OnboardingPatch,
-    OnboardingService,
+    SCHEMA_PATH,
+    OnboardingPhase,
     OnboardingStatus,
-    OperationalRigidity,
-    ProactivityLevel,
-    RoutineProfile,
-    StyleProfile,
-    compile_artifacts,
+    coerce_stored_onboarding,
+    compile_onboarding_bundle,
+    normalize_schema_draft,
+    normalize_slug,
+    onboarding_opening,
+    parse_schema_json,
+    publish_schema_commit,
+    render_schema_tree,
+    schema_diff,
 )
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
+from obsidian_okf_assistant.memory.engine import MemoryEngine
+from obsidian_okf_assistant.memory.models import MemoryQuery
+from obsidian_okf_assistant.vault.models import WriteRequest
+from obsidian_okf_assistant.vault.parse import parse_text
+from obsidian_okf_assistant.vault.repository import VaultRepository
+from obsidian_okf_assistant.vault.validate import ValidationEngine
 
 
-def test_slugs_and_required_fields_are_rejected() -> None:
-    with pytest.raises(ValidationError):
-        DomainProfile(slug="Trabajo", title="Trabajo")
-    with pytest.raises(ValidationError):
-        DomainProfile(slug="trabajo", title="")
-    with pytest.raises(ValidationError):
-        GoalEntry(slug="meta uno", statement="lanzar")
-    with pytest.raises(ValidationError):
-        MethodologyProfile(rigidity="libre")  # type: ignore[arg-type]
+def test_slugs_drop_accents_case_and_symbols() -> None:
+    assert normalize_slug("Servidores Linux") == "servidores-linux"
+    assert normalize_slug("Ñandú_Ñoño") == "nandu-nono"
+    assert normalize_slug("  ---  ") == ""
+    assert normalize_slug("Infra/estructura!") == "infra-estructura"
 
 
-def test_a_patch_fills_several_blocks_and_skips_the_complete_ones(tmp_path: Path) -> None:
-    service = OnboardingService(SQLiteRuntimeStore(tmp_path / "runtime.sqlite3"))
+def test_draft_dedupes_drops_orphans_and_respects_caps() -> None:
+    areas = [
+        {"label": "Trabajo", "tags": ["Tareas", "tareas", "#Bugs", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete"]},
+        {"id": "trabajo", "label": "Otra"},
+        {"label": "Casa", "tags": ["ideas"]},
+    ]
+    areas.extend({"label": f"Extra {index}"} for index in range(8))
+    relations = [
+        {"source": "tareas", "target": "tareas"},
+        {"source": "tareas", "target": "ausente"},
+        {"source": "ideas", "target": "casa"},
+    ]
+    for tag in ("bugs", "uno", "dos", "tres", "cuatro", "cinco", "seis", "ideas", "trabajo", "casa"):
+        relations.append({"source": "tareas", "target": tag})
+    relations.append({"source": "bugs", "target": "uno"})
+    relations.append({"source": "bugs", "target": "dos"})
+    relations.append({"source": "bugs", "target": "tres"})
+    draft = normalize_schema_draft(areas, relations)
+    assert [area.id for area in draft.areas][:2] == ["trabajo", "casa"]
+    assert len(draft.areas) == 8
+    assert draft.areas[0].tags[:2] == ("tareas", "bugs")
+    assert len(draft.areas[0].tags) == 8
+    assert ("tareas", "bugs") in {(item.source, item.target) for item in draft.relations}
+    assert ("ideas", "casa") in {(item.source, item.target) for item in draft.relations}
+    assert all(item.source != item.target for item in draft.relations)
+    assert len(draft.relations) == 12
+
+
+def test_tree_is_plain_language_and_the_note_indexes(tmp_path: Path) -> None:
+    draft = normalize_schema_draft(
+        [{"label": "Trabajo", "tags": ["tareas", "bugs"]}],
+        [{"source": "tareas", "target": "bugs", "note": "el estado"}],
+    )
+    tree = render_schema_tree(draft)
+    assert "📂 Trabajo" in tree
+    assert "#tareas" in tree
+    assert "#bugs" in tree
+    assert "↔" in tree
+    assert "listo" in tree
+    lowered = tree.casefold()
+    assert "vault" not in lowered
+    assert "frontmatter" not in lowered
+    assert "slug" not in lowered
+    bundle = compile_onboarding_bundle(draft)
+    assert bundle.assistant_yaml_updates == {"proactivity_level": "reactive", "tone": "directo"}
+    note = parse_text(SCHEMA_PATH, bundle.schema_markdown)
+    assert ValidationEngine().validate(note).valid is True
+    assert note.type == "index"
+    vault = tmp_path / "vault"
+    assistant = tmp_path / ".assistant"
+    vault.mkdir()
+    repository = VaultRepository(vault, assistant)
+    memory = MemoryEngine.open(assistant / "memory.sqlite3", repository)
     try:
-        observation = service.apply_patch(
-            OnboardingPatch(
-                domains=(DomainProfile(slug="trabajo", title="Trabajo"),),
-                goals=(GoalEntry(slug="lanzar", statement="Lanzar el asistente"),),
-                style=StyleProfile(tone="directo"),
+        repository.write_note_atomic(
+            WriteRequest(
+                source_path=SCHEMA_PATH,
+                content=bundle.schema_markdown,
+                expected_sha256=None,
             )
         )
-        assert observation.current_block is OnboardingBlockId.METHODOLOGY
-        assert observation.completed_blocks == (
-            OnboardingBlockId.DOMAINS,
-            OnboardingBlockId.GOALS,
-            OnboardingBlockId.STYLE,
+        report = memory.sync_vault()
+        assert report.added == 1
+        found = memory.query(MemoryQuery(text="tareas", scopes=("personal",)))
+        blob = " ".join(item.text for item in found.facts)
+        assert "TAGGED_WITH" in blob
+        assert "HAS_TYPE" in blob
+    finally:
+        memory.close()
+
+
+def test_helpers_cover_empty_invalid_and_existing_files(tmp_path: Path) -> None:
+    empty = render_schema_tree(normalize_schema_draft([], []))
+    assert "Todavía no hay áreas" in empty
+    bare = normalize_schema_draft(
+        ["Trabajo", "", "---", 12, {"label": ""}, {"label": "Temas", "tags": [1, "#ok"]}],
+        ["no", {"source": "trabajo", "target": "ok"}],
+    )
+    assert bare.areas[0].id == "trabajo"
+    assert "ok" in bare.areas[1].tags
+    assert bare.relations[0].target == "ok"
+    again = normalize_schema_draft(
+        [{"label": "Trabajo", "tags": ["ok"]}],
+        [
+            {"source": "ok", "target": "trabajo"},
+            {"source": "ok", "target": "trabajo"},
+        ],
+    )
+    assert len(again.relations) == 1
+    assert "sin temas" in render_schema_tree(normalize_schema_draft([{"label": "Sola"}], []))
+    fenced = '```json\n{"action": "propose", "areas": [], "relations": []}\n```'
+    assert parse_schema_json(fenced, reviewing=False) is not None
+    assert parse_schema_json("[1]", reviewing=False) is None
+    assert parse_schema_json('{"action": "confirm"}', reviewing=False) is None
+    assert parse_schema_json("no", reviewing=True) is None
+    waiting = onboarding_opening(
+        coerce_stored_onboarding('{"status": "AWAITING_CONFIRMATION", "phase": "reviewing"}')
+    )
+    assert "tarjeta" in waiting.casefold()
+    tree = onboarding_opening(
+        coerce_stored_onboarding(
+            '{"status": "INTERVIEW_IN_PROGRESS", "phase": "reviewing", '
+            '"draft": {"areas": [{"id": "casa", "label": "Casa", "tags": []}], "relations": []}}'
         )
-        assert observation.action == "advance"
-        assert observation.missing_fields == ("rigidity",)
-        assert observation.ready_for_summary is False
-        assert service.state().draft.domains[0].slug == "trabajo"
-    finally:
-        service.store.close()
+    )
+    assert "📂 Casa" in tree
+    assert coerce_stored_onboarding("no-json").status is OnboardingStatus.INFRA_READY
+    assert coerce_stored_onboarding("[]").phase is OnboardingPhase.CAPTURING
+    assert coerce_stored_onboarding('{"status": 1}').status is OnboardingStatus.INFRA_READY
+    assert coerce_stored_onboarding('{"status": "NOPE"}').status is OnboardingStatus.INFRA_READY
+    vault = tmp_path / "vault"
+    assistant = tmp_path / ".assistant"
+    vault.mkdir()
+    repository = VaultRepository(vault, assistant)
+    bundle = compile_onboarding_bundle(normalize_schema_draft([{"label": "Casa", "tags": ["ideas"]}], []))
+    assert schema_diff(repository, bundle.schema_markdown)[1] is None
+    publish_schema_commit(
+        repository,
+        {
+            "schema_markdown": bundle.schema_markdown,
+            "assistant_yaml_updates": {"tone": "directo", "extra": 1},
+            "expected_sha256": None,
+        },
+    )
+    diff, expected = schema_diff(repository, bundle.schema_markdown + "\n")
+    assert expected is not None
+    assert SCHEMA_PATH in diff
+    publish_schema_commit(
+        repository,
+        {
+            "schema_markdown": bundle.schema_markdown,
+            "assistant_yaml_updates": {"language": "es"},
+            "expected_sha256": expected,
+        },
+    )
+    text = (assistant / "assistant.yaml").read_text(encoding="utf-8")
+    assert "language: es" in text
+    assert "tone: directo" in text
+    with pytest.raises(ApprovalError):
+        publish_schema_commit(repository, {"schema_markdown": ""})
+    with pytest.raises(ApprovalError):
+        publish_schema_commit(repository, {"schema_markdown": bundle.schema_markdown})
 
 
-def test_the_second_reask_closes_the_block_with_defaults(tmp_path: Path) -> None:
-    service = OnboardingService(SQLiteRuntimeStore(tmp_path / "runtime.sqlite3"))
-    try:
-        first = service.apply_patch(OnboardingPatch(), increment_reask=True)
-        assert first.action == "continue"
-        assert first.reask_count.domains == 1
-        assert first.current_block is OnboardingBlockId.DOMAINS
-        second = service.apply_patch(OnboardingPatch(), increment_reask=True)
-        assert second.action == "advance_with_defaults"
-        assert second.reask_count.domains == 2
-        assert second.current_block is OnboardingBlockId.METHODOLOGY
-        assert OnboardingBlockId.DOMAINS in second.completed_blocks
-        domain = service.state().draft.domains[0]
-        assert domain.slug == "personal"
-        assert domain.title == "TBD"
-    finally:
-        service.store.close()
-
-
-def test_state_survives_reopen_and_compilation_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("GITHUB_BRIDGE_TOKEN", "ghp_super_secret")
+def test_a_legacy_six_block_row_does_not_crash(tmp_path: Path) -> None:
     path = tmp_path / "runtime.sqlite3"
-    service = OnboardingService(SQLiteRuntimeStore(path))
+    store = SQLiteRuntimeStore(path)
     try:
-        observation = service.apply_patch(_full_patch())
-        assert observation.ready_for_summary is True
-        assert observation.action == "ready_for_summary"
-        assert observation.completed_blocks == BLOCK_ORDER
-        service.store.set_onboarding_status(OnboardingStatus.INTERVIEW_IN_PROGRESS)
+        store.close()
     finally:
-        service.store.close()
-
-    reopened = SQLiteRuntimeStore(path)
+        pass
+    legacy = {
+        "status": "INTERVIEW_IN_PROGRESS",
+        "current_block": "domains",
+        "draft": {"domains": [{"slug": "trabajo", "title": "Trabajo"}]},
+        "completed_blocks": [],
+        "reask_count": {"domains": 1},
+    }
+    conn = sqlite3.connect(path)
     try:
-        state = reopened.get_onboarding_state()
-        assert state.status is OnboardingStatus.INTERVIEW_IN_PROGRESS
-        assert state.current_block is OnboardingBlockId.GOVERNANCE
-        assert state.draft.domains[0].slug == "trabajo"
-        first = compile_artifacts(state.draft)
-        second = OnboardingService(reopened).compile_artifacts(state.draft)
-        assert first.payload_hash == second.payload_hash
-        assert [item.path for item in first.notes] == [
-            "_meta/domains.md",
-            "_meta/goals.md",
-            "_meta/routines.md",
-            "_meta/profile.md",
-        ]
-        assert [item.name for item in first.yaml_files] == [
-            "assistant.yaml",
-            "vault_config.yaml",
-            "governance.yaml",
-        ]
-        rendered = "\n".join(item.content for item in (*first.notes, *first.yaml_files))
-        assert "ghp_super_secret" not in rendered
-        assert "ghp_super_secret" not in first.unified_diff
-        assert first.notes[0].content.startswith("---\ntype: note\n")
-        loaded = yaml.safe_load(first.yaml_files[2].content)
-        assert loaded["secrets_policy"]
-        assert loaded["rigidity"] == "semi_structured"
-        categories = {item.category.value for item in first.facts}
-        assert categories == {
-            "FACT",
-            "DECISION",
-            "USER_PREFERENCE",
-            "POLICY_CONSTRAINT",
-            "BUSINESS_CONSTRAINT",
-        }
-        assert all(item.authority == "user_onboarding" for item in first.facts)
-        assert any(item.scope == "trabajo" for item in first.facts)
-        profile = next(item.content for item in first.notes if item.path == "_meta/profile.md")
-        assert "Proactividad: reactive" in profile
-        assert "iniciativa propia" in profile
-        assistant = yaml.safe_load(first.yaml_files[0].content)
-        assert assistant["tone"] == "directo"
-        assert assistant["language"] == "es"
-        assert assistant["verbosity"] == "media"
-        assert assistant["proactivity_level"] == "reactive"
-        assert any("iniciativa propia" in item.text for item in first.facts)
-    finally:
-        reopened.close()
-
-
-def test_style_reask_defaults_to_directo(tmp_path: Path) -> None:
-    service = OnboardingService(SQLiteRuntimeStore(tmp_path / "runtime.sqlite3"))
-    try:
-        service.apply_patch(
-            OnboardingPatch(
-                domains=(DomainProfile(slug="casa", title="Casa"),),
-                methodology=MethodologyProfile(rigidity=OperationalRigidity.SEMI_STRUCTURED),
-                goals=(GoalEntry(slug="lista", statement="Tener la lista al día"),),
-                routines=RoutineProfile(cadence="semanal"),
-            )
+        conn.execute(
+            """
+            INSERT INTO onboarding_state (singleton, status, state_json, updated_at)
+            VALUES (1, ?, ?, ?)
+            """,
+            ("INTERVIEW_IN_PROGRESS", json.dumps(legacy), "2026-01-01T00:00:00+00:00"),
         )
-        service.apply_patch(OnboardingPatch(), increment_reask=True)
-        closed = service.apply_patch(OnboardingPatch(), increment_reask=True)
-        assert closed.action == "advance_with_defaults"
-        style = service.state().draft.style
-        assert style is not None
-        assert style.tone == "directo"
-        assert style.proactivity_level is ProactivityLevel.REACTIVE
+        conn.commit()
     finally:
-        service.store.close()
-
-
-def test_style_defaults_to_reactive_and_the_patch_accepts_another_level() -> None:
-    style = StyleProfile(tone="directo")
-    assert style.proactivity_level is ProactivityLevel.REACTIVE
-    patched = OnboardingPatch(
-        style=StyleProfile(tone="directo", proactivity_level=ProactivityLevel.GENTLE)
-    )
-    assert patched.style is not None
-    assert patched.style.proactivity_level is ProactivityLevel.GENTLE
-    with pytest.raises(ValidationError):
-        StyleProfile.model_validate({"tone": "directo", "proactivity_level": "ruidoso"})
-
-
-def _full_patch() -> OnboardingPatch:
-    return OnboardingPatch(
-        domains=(DomainProfile(slug="trabajo", title="Trabajo", description="Proyectos"),),
-        methodology=MethodologyProfile(
-            rigidity=OperationalRigidity.SEMI_STRUCTURED,
-            summary="Tableros semanales",
-        ),
-        goals=(GoalEntry(slug="lanzar", statement="Lanzar el asistente"),),
-        routines=RoutineProfile(cadence="semanal", review="viernes", capture="inbox"),
-        style=StyleProfile(tone="directo"),
-        governance=GovernanceProfile(
-            approval="human",
-            constraints=("sin git en el vault",),
-        ),
-    )
-
-
-def test_compile_refuses_an_incomplete_draft() -> None:
-    with pytest.raises(AgentError, match="completo"):
-        compile_artifacts(OnboardingDraft())
+        conn.close()
+    store = SQLiteRuntimeStore(path)
+    try:
+        state = store.get_onboarding_state()
+        assert state.status.value == "INFRA_READY"
+        assert state.phase.value == "capturing"
+        assert state.draft.areas == ()
+    finally:
+        store.close()
+    completed = dict(legacy)
+    completed["status"] = "COMPLETED"
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(
+            "UPDATE onboarding_state SET state_json = ?, status = ?",
+            (json.dumps(completed), "COMPLETED"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    store = SQLiteRuntimeStore(path)
+    try:
+        assert store.get_onboarding_state().status.value == "COMPLETED"
+    finally:
+        store.close()

@@ -485,14 +485,17 @@ class SQLiteRuntimeStore:
         return tuple((str(row[0]), str(row[1])) for row in rows)
 
     def get_onboarding_state(self) -> OnboardingState:
-        from obsidian_okf_assistant.agent.onboarding import OnboardingState
+        from obsidian_okf_assistant.agent.onboarding import (
+            OnboardingState,
+            coerce_stored_onboarding,
+        )
 
         row = self._conn.execute(
             "SELECT state_json FROM onboarding_state WHERE singleton = 1"
         ).fetchone()
         if row is None:
             return OnboardingState()
-        return OnboardingState.model_validate_json(str(row[0]))
+        return coerce_stored_onboarding(str(row[0]))
 
     def save_onboarding_state(self, state: OnboardingState, updated_at: datetime | None = None) -> None:
         from obsidian_okf_assistant.agent.onboarding import OnboardingState

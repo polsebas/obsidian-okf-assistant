@@ -268,6 +268,8 @@ def _run_telegram(
     factory = opener or _open_telegram
     runtime, store, bridge = factory(settings, cli)
     try:
+        if isinstance(bridge, TelegramBridge):
+            bridge.send_onboarding_opening()
         run_loop(
             bridge,
             once=once,
@@ -304,6 +306,8 @@ def _run_all(
     factory = opener or _open_all
     runtime, store, github, telegram = factory(github_settings, telegram_settings, cli)
     try:
+        if isinstance(telegram, TelegramBridge):
+            telegram.send_onboarding_opening()
         run_coordinated(
             (
                 _Slot(

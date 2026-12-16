@@ -268,6 +268,53 @@ def _bare_runtime(tmp_path: Path) -> AssistantRuntime:
     )
 
 
+def test_an_incompatible_model_falls_through_the_configured_list(tmp_path: Path) -> None:
+    vault_root = tmp_path / "vault"
+    assistant = tmp_path / ".assistant"
+    vault_root.mkdir()
+    repo = VaultRepository(vault_root, assistant)
+    runtime = AssistantRuntime(
+        vault=repo,
+        memory=MemoryEngine.open(assistant / "memory.sqlite3", repo),
+        store=SQLiteRuntimeStore(assistant / "runtime.sqlite3"),
+        skills=SkillsLoader(SKILLS),
+        config=RuntimeConfig(
+            router_model="deepseek-r1:8b",
+            primary_model="deepseek-r1:8b",
+            heavy_model="qwen3:8b",
+            ollama_host="http://127.0.0.1:9",
+        ),
+        clock=lambda: NOW,
+    )
+    seen: list[str] = []
+
+    class SwitchingAgent:
+        def __init__(self) -> None:
+            self.model: object = None
+
+        def run(self, message: str, session_id: str | None = None) -> object:
+            del message, session_id
+            model_id = str(getattr(self.model, "id", ""))
+            seen.append(model_id)
+            if model_id == "qwen3:8b":
+                return type("Out", (), {"content": "entendido"})()
+            return type(
+                "Out",
+                (),
+                {"content": "deepseek-r1:8b does not support tools (status code: 400)"},
+            )()
+
+    runtime.agent = SwitchingAgent()  # type: ignore[assignment]
+    try:
+        runtime.ensure_task("voz", "voz", now=NOW)
+        result = runtime.run_turn(TurnRequest(task_id="voz", origin=TurnOrigin.USER, text="hola"))
+        assert result.reply == "entendido"
+        assert seen == ["deepseek-r1:8b", "qwen3:8b"]
+    finally:
+        runtime.memory.close()
+        runtime.store.close()
+
+
 def _runtime(
     tmp_path: Path,
     script: list[dict[str, object]] | None = None,

@@ -1,45 +1,37 @@
-"""Entrevista offline: arranque, pausa y tarjeta única del lote."""
+"""Alta en tres pasos, offline, con un modelo scripted."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
 
-from obsidian_okf_assistant.agent.models import RuntimeConfig, TurnOrigin, TurnRequest
+from obsidian_okf_assistant.agent.models import TurnOrigin, TurnRequest
 from obsidian_okf_assistant.agent.onboarding import (
-    DomainProfile,
-    GoalEntry,
-    GovernanceProfile,
-    MethodologyProfile,
-    OnboardingBlockId,
-    OnboardingPatch,
-    OnboardingService,
+    OPEN_QUESTION,
+    OnboardingPhase,
+    OnboardingState,
     OnboardingStatus,
-    OperationalRigidity,
-    RoutineProfile,
-    StyleProfile,
+    SchemaArea,
+    SchemaDraft,
 )
 from obsidian_okf_assistant.agent.runtime import AssistantRuntime
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
 from obsidian_okf_assistant.memory.engine import MemoryEngine
-from obsidian_okf_assistant.memory.models import MemoryQuery
 from obsidian_okf_assistant.vault.repository import VaultRepository
 from tests.channels.cli.harness import tool_call
 from tests.channels.cli.scripted import ScriptedModel
 
-NOW = datetime(2026, 12, 11, 15, 0, tzinfo=UTC)
+NOW = datetime(2026, 12, 16, 15, 0, tzinfo=UTC)
 SKILLS = Path(__file__).resolve().parents[2] / "skills"
-_INBOX = "---\ntype: note\n---\n\nPregunta suelta para después.\n"
+_INBOX = "---\ntype: note\n---\n\nUna nota suelta.\n"
 
 
-def test_infra_ready_starts_the_interview_without_touching_the_static_prefix(tmp_path: Path) -> None:
-    runtime, _model = _runtime(
-        tmp_path,
-        [{"content": "sigo en segundo plano"}, {"content": "arranco la entrevista"}],
-    )
+def test_a_greeting_asks_once_and_does_not_echo(tmp_path: Path) -> None:
+    runtime, model = _runtime(tmp_path, [{"content": "sigo en segundo plano"}])
     try:
         prefix = runtime.static_prefix.encode()
         runtime.store.create_task("alta", "alta", NOW)
@@ -48,181 +40,247 @@ def test_infra_ready_starts_the_interview_without_touching_the_static_prefix(tmp
             TurnRequest(task_id="alta", origin=TurnOrigin.AUTONOMOUS, text="sigo")
         )
         assert runtime.store.get_onboarding_state().status is OnboardingStatus.INFRA_READY
-        assert "[ONBOARDING_STATE:" not in background.dynamic_block
+        assert "ONBOARDING_STATE" not in background.dynamic_block
         started = runtime.run_turn(TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="hola"))
-        assert runtime.store.get_onboarding_state().status is OnboardingStatus.INTERVIEW_IN_PROGRESS
+        state = runtime.store.get_onboarding_state()
+        assert state.status is OnboardingStatus.INTERVIEW_IN_PROGRESS
+        assert state.phase is OnboardingPhase.CAPTURING
+        assert started.reply == OPEN_QUESTION
+        assert "hola" not in started.reply.casefold()
         assert started.static_prefix.encode() == prefix
-        assert runtime.static_prefix.encode() == prefix
-        assert "[ONBOARDING_STATE:" not in started.static_prefix
-        assert "current_block=domains" in started.dynamic_block
-        assert "reask_count=0" in started.dynamic_block
-        assert "onboarding-interview" in started.dynamic_block
+        assert "ONBOARDING_STATE" not in started.dynamic_block
+        assert len(model.requests) == 1
     finally:
         _close(runtime)
 
 
-def test_an_offtopic_note_does_not_move_the_checkpoint(tmp_path: Path) -> None:
+def test_propose_revise_and_confirm_leave_one_card(tmp_path: Path) -> None:
     runtime, _model = _runtime(
         tmp_path,
         [
+            {"content": _json("propose", ["tareas", "bugs"])},
+            {"content": _json("revise", ["tareas"])},
+            {"content": _json("confirm", ["tareas"])},
+        ],
+    )
+    try:
+        runtime.store.create_task("alta", "alta", NOW)
+        runtime.store.set_onboarding_status(OnboardingStatus.INFRA_READY, NOW)
+        first = runtime.run_turn(
+            TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="trabajo, tareas y bugs")
+        )
+        assert "📂 Trabajo" in first.reply
+        assert "#bugs" in first.reply
+        assert runtime.store.get_onboarding_state().phase is OnboardingPhase.REVIEWING
+        second = runtime.run_turn(
+            TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="sacá bugs")
+        )
+        assert "#bugs" not in second.reply
+        assert "#tareas" in second.reply
+        third = runtime.run_turn(
+            TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="listo")
+        )
+        assert "tarjeta" in third.reply.casefold()
+        assert not (tmp_path / "vault" / "_meta" / "schema.md").exists()
+        assert not (tmp_path / ".assistant" / "assistant.yaml").exists()
+        pending = runtime.list_pending_cards(now=NOW)
+        assert len(pending) == 1
+        assert pending[0].operation == "onboarding_commit"
+        assert runtime.store.get_onboarding_state().status is OnboardingStatus.AWAITING_CONFIRMATION
+    finally:
+        _close(runtime)
+
+
+def test_side_tasks_do_not_drop_the_draft(tmp_path: Path) -> None:
+    runtime, _model = _runtime(
+        tmp_path,
+        [
+            {"content": '{"action": "side_task"}'},
             {
                 "tool_calls": [
                     tool_call(
                         "create_inbox_note",
-                        {"source_path": "Inbox/pregunta.md", "content": _INBOX},
+                        {"source_path": "Inbox/suelta.md", "content": _INBOX},
                     )
                 ]
             },
-            {"content": "la dejo en la bandeja y sigo"},
+            {"content": "anotado"},
+            {"content": '{"action": "side_task"}'},
+            {
+                "tool_calls": [
+                    tool_call("add_task", {"title": "llamar", "scope": "trabajo"}),
+                ]
+            },
+            {"content": "tarea lista"},
         ],
     )
     try:
         runtime.store.create_task("alta", "alta", NOW)
-        OnboardingService(runtime.store).apply_patch(
-            OnboardingPatch(domains=(DomainProfile(slug="trabajo", title="Trabajo"),))
+        runtime.store.set_onboarding_status(OnboardingStatus.INFRA_READY, NOW)
+        captured = runtime.run_turn(
+            TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="anotá una nota suelta")
         )
-        runtime.store.set_onboarding_status(OnboardingStatus.INTERVIEW_IN_PROGRESS, NOW)
-        before = runtime.store.get_onboarding_state()
-        runtime.run_turn(TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="¿y el clima?"))
-        after = runtime.store.get_onboarding_state()
-        assert after.current_block is OnboardingBlockId.METHODOLOGY
-        assert after.current_block is before.current_block
-        assert after.reask_count == before.reask_count
-        assert after.draft == before.draft
-        assert (tmp_path / "vault" / "Inbox" / "pregunta.md").is_file()
+        assert "esquema inicial" in captured.reply.casefold()
+        assert (tmp_path / "vault" / "Inbox" / "suelta.md").is_file()
+        state = runtime.store.get_onboarding_state()
+        assert state.phase is OnboardingPhase.CAPTURING
+        assert state.draft.areas == ()
+        draft = SchemaDraft(areas=(SchemaArea(id="trabajo", label="Trabajo", tags=("tareas",)),))
+        runtime.store.save_onboarding_state(
+            OnboardingState(
+                status=OnboardingStatus.INTERVIEW_IN_PROGRESS,
+                phase=OnboardingPhase.REVIEWING,
+                draft=draft,
+                raw_inputs=("trabajo",),
+            ),
+            NOW,
+        )
+        reviewed = runtime.run_turn(
+            TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="agregá la tarea llamar")
+        )
+        assert "esquema inicial" in reviewed.reply.casefold()
+        assert runtime.tasks.list_tasks()[0].title == "llamar"
+        kept = runtime.store.get_onboarding_state()
+        assert kept.phase is OnboardingPhase.REVIEWING
+        assert kept.draft == draft
     finally:
         _close(runtime)
 
 
-def test_a_reopened_runtime_resumes_the_same_block(tmp_path: Path) -> None:
-    runtime, _model = _runtime(tmp_path, [])
+def test_the_schema_call_sends_messages_the_model_can_read(tmp_path: Path) -> None:
+    class RoleModel(ScriptedModel):
+        def invoke(self, messages: list[object], assistant_message: object, **kwargs: object) -> object:
+            assert getattr(messages[0], "role", None) == "user"
+            assert getattr(assistant_message, "role", None) == "assistant"
+            return super().invoke(messages, assistant_message, **kwargs)
+
+    runtime, _model = _runtime(tmp_path, [{"content": _json("ask_more", [])}])
+    runtime.agent.model = RoleModel(script=[{"content": _json("ask_more", [])}])
     try:
-        OnboardingService(runtime.store).apply_patch(
-            OnboardingPatch(
-                domains=(DomainProfile(slug="trabajo", title="Trabajo"),),
-                methodology=MethodologyProfile(
-                    rigidity=OperationalRigidity.SEMI_STRUCTURED,
-                    summary="semanal",
-                ),
-            )
+        runtime.store.create_task("alta", "alta", NOW)
+        runtime.store.set_onboarding_status(OnboardingStatus.INFRA_READY, NOW)
+        result = runtime.run_turn(
+            TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="trabajo y tareas de la semana")
         )
-        runtime.store.set_onboarding_status(OnboardingStatus.INTERVIEW_IN_PROGRESS, NOW)
-        expected = runtime.store.get_onboarding_state().current_block
+        assert result.reply == OPEN_QUESTION
     finally:
         _close(runtime)
 
+
+def test_broken_json_retries_once_and_stays_put(tmp_path: Path) -> None:
+    runtime, model = _runtime(tmp_path, [{"content": "no es json"}, {"content": "tampoco"}])
+    try:
+        runtime.store.create_task("alta", "alta", NOW)
+        runtime.store.set_onboarding_status(OnboardingStatus.INFRA_READY, NOW)
+        result = runtime.run_turn(
+            TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="quiero anotar el trabajo")
+        )
+        assert "un área" in result.reply
+        state = runtime.store.get_onboarding_state()
+        assert state.phase is OnboardingPhase.CAPTURING
+        assert state.draft.areas == ()
+        assert len(model.requests) == 2
+    finally:
+        _close(runtime)
+
+
+def test_approve_writes_the_schema_and_reject_returns_to_review(tmp_path: Path) -> None:
+    runtime, _model = _runtime(tmp_path, [{"content": _json("confirm", ["tareas"])}])
+    try:
+        runtime.store.create_task("alta", "alta", NOW)
+        runtime.store.save_onboarding_state(
+            OnboardingState(
+                status=OnboardingStatus.INTERVIEW_IN_PROGRESS,
+                phase=OnboardingPhase.REVIEWING,
+                draft=SchemaDraft(
+                    areas=(SchemaArea(id="trabajo", label="Trabajo", tags=("tareas",)),)
+                ),
+            ),
+            NOW,
+        )
+        runtime.run_turn(TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="listo"))
+        assert not (tmp_path / "vault" / "_meta" / "schema.md").exists()
+        card = runtime.list_pending_cards(now=NOW)[0]
+        approved = runtime.approve_card(card.command_id, "pablo", now=NOW)
+        assert approved.status.value == "SUCCEEDED"
+        schema = tmp_path / "vault" / "_meta" / "schema.md"
+        assistant = tmp_path / ".assistant" / "assistant.yaml"
+        assert schema.is_file()
+        assert "type: index" in schema.read_text(encoding="utf-8")
+        loaded = yaml.safe_load(assistant.read_text(encoding="utf-8"))
+        assert loaded["tone"] == "directo"
+        assert loaded["proactivity_level"] == "reactive"
+        assert runtime.store.get_onboarding_state().status is OnboardingStatus.COMPLETED
+    finally:
+        _close(runtime)
+
+
+def test_reject_returns_to_review_with_the_same_draft(tmp_path: Path) -> None:
+    runtime, _model = _runtime(tmp_path, [{"content": _json("confirm", ["tareas"])}])
+    try:
+        runtime.store.create_task("alta", "alta", NOW)
+        draft = SchemaDraft(areas=(SchemaArea(id="trabajo", label="Trabajo", tags=("tareas",)),))
+        runtime.store.save_onboarding_state(
+            OnboardingState(
+                status=OnboardingStatus.INTERVIEW_IN_PROGRESS,
+                phase=OnboardingPhase.REVIEWING,
+                draft=draft,
+            ),
+            NOW,
+        )
+        runtime.run_turn(TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="listo"))
+        card = runtime.list_pending_cards(now=NOW)[0]
+        runtime.reject_card(card.command_id, "pablo", "mejor no", now=NOW)
+        state = runtime.store.get_onboarding_state()
+        assert state.status is OnboardingStatus.INTERVIEW_IN_PROGRESS
+        assert state.phase is OnboardingPhase.REVIEWING
+        assert state.draft == draft
+        assert not (tmp_path / "vault" / "_meta" / "schema.md").exists()
+    finally:
+        _close(runtime)
+
+
+def test_a_reopened_runtime_keeps_the_same_tree(tmp_path: Path) -> None:
+    runtime, _model = _runtime(tmp_path, [])
+    draft = SchemaDraft(areas=(SchemaArea(id="trabajo", label="Trabajo", tags=("tareas",)),))
+    try:
+        runtime.store.save_onboarding_state(
+            OnboardingState(
+                status=OnboardingStatus.INTERVIEW_IN_PROGRESS,
+                phase=OnboardingPhase.REVIEWING,
+                draft=draft,
+                raw_inputs=("trabajo y tareas",),
+            ),
+            NOW,
+        )
+    finally:
+        _close(runtime)
     resumed, _model = _runtime(tmp_path, [])
     try:
         state = resumed.store.get_onboarding_state()
-        assert state.current_block is expected
-        assert state.current_block is OnboardingBlockId.GOALS
-        assert state.status is OnboardingStatus.INTERVIEW_IN_PROGRESS
-        assert state.draft.methodology is not None
+        assert state.phase is OnboardingPhase.REVIEWING
+        assert state.draft == draft
+        assert state.raw_inputs == ("trabajo y tareas",)
     finally:
         _close(resumed)
 
 
-def test_the_batch_card_writes_only_after_approval(tmp_path: Path) -> None:
-    runtime, _model = _runtime(
-        tmp_path,
-        [
-            {
-                "tool_calls": [
-                    tool_call(
-                        "propose_onboarding_commit",
-                        {"task_id": "otro", "summary": "cerrar el alta"},
-                    )
-                ]
-            },
-            {"content": "queda la tarjeta"},
-        ],
-    )
-    try:
-        runtime.store.create_task("alta", "alta", NOW)
-        OnboardingService(runtime.store).apply_patch(_full_patch())
-        runtime.store.set_onboarding_status(OnboardingStatus.INTERVIEW_IN_PROGRESS, NOW)
-        runtime.run_turn(TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="cerremos"))
-        pending = runtime.list_pending_cards(now=NOW)
-        assert len(pending) == 1
-        assert pending[0].operation == "onboarding_commit"
-        assert runtime.store.get_mutation(pending[0].command_id).operation == "onboarding_commit"
-        assert not (tmp_path / "vault" / "_meta" / "domains.md").exists()
-        assert not (tmp_path / ".assistant" / "assistant.yaml").exists()
-        approved = runtime.approve_card(pending[0].command_id, "pablo", now=NOW)
-        assert approved.status.value == "SUCCEEDED"
-        assert runtime.store.get_onboarding_state().status is OnboardingStatus.COMPLETED
-        for name in ("domains.md", "goals.md", "routines.md", "profile.md"):
-            assert (tmp_path / "vault" / "_meta" / name).is_file()
-        for name in ("assistant.yaml", "vault_config.yaml", "governance.yaml"):
-            assert (tmp_path / ".assistant" / name).is_file()
-        found = runtime.memory.query(
-            MemoryQuery(text="Trabajo", scopes=("trabajo",), include_vault=False)
-        )
-        assert any(item.scope == "trabajo" and "Trabajo" in item.text for item in found.facts)
-        assert "ghp_" not in (tmp_path / ".assistant" / "governance.yaml").read_text(encoding="utf-8")
-        profile = (tmp_path / "vault" / "_meta" / "profile.md").read_text(encoding="utf-8")
-        assert "Proactividad: reactive" in profile
-        assert "iniciativa propia" in profile
-        assistant = yaml.safe_load(
-            (tmp_path / ".assistant" / "assistant.yaml").read_text(encoding="utf-8")
-        )
-        assert assistant["proactivity_level"] == "reactive"
-        assert assistant["tone"] == "directo"
-        assert assistant["verbosity"] == "media"
-    finally:
-        _close(runtime)
-
-
-def test_rejecting_the_batch_returns_to_the_interview(tmp_path: Path) -> None:
-    runtime, _model = _runtime(
-        tmp_path,
-        [
-            {
-                "tool_calls": [
-                    tool_call(
-                        "propose_onboarding_commit",
-                        {"task_id": "alta", "summary": "cerrar"},
-                    )
-                ]
-            },
-            {"content": "espero"},
-        ],
-    )
-    try:
-        runtime.store.create_task("alta", "alta", NOW)
-        OnboardingService(runtime.store).apply_patch(_full_patch())
-        runtime.store.set_onboarding_status(OnboardingStatus.INTERVIEW_IN_PROGRESS, NOW)
-        runtime.run_turn(TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="cerremos"))
-        card = runtime.list_pending_cards(now=NOW)[0]
-        rejected = runtime.reject_card(card.command_id, "pablo", "falta una meta", now=NOW)
-        assert rejected.status.value == "REJECTED_NO_EFFECT"
-        state = runtime.store.get_onboarding_state()
-        assert state.status is OnboardingStatus.INTERVIEW_IN_PROGRESS
-        assert state.draft.domains[0].slug == "trabajo"
-        assert not (tmp_path / ".assistant" / "assistant.yaml").exists()
-    finally:
-        _close(runtime)
-
-
-def _full_patch() -> OnboardingPatch:
-    return OnboardingPatch(
-        domains=(DomainProfile(slug="trabajo", title="Trabajo", description="Proyectos"),),
-        methodology=MethodologyProfile(
-            rigidity=OperationalRigidity.SEMI_STRUCTURED,
-            summary="Tableros semanales",
-        ),
-        goals=(GoalEntry(slug="lanzar", statement="Lanzar el asistente"),),
-        routines=RoutineProfile(cadence="semanal"),
-        style=StyleProfile(tone="directo"),
-        governance=GovernanceProfile(approval="human", constraints=("sin git en el vault",)),
+def _json(action: str, tags: list[str]) -> str:
+    return json.dumps(
+        {
+            "action": action,
+            "areas": [{"label": "Trabajo", "tags": tags}],
+            "relations": [],
+        },
+        ensure_ascii=False,
     )
 
 
 def _runtime(tmp_path: Path, script: list[dict[str, object]]) -> tuple[AssistantRuntime, ScriptedModel]:
-    vault_root = tmp_path / "vault"
+    vault = tmp_path / "vault"
     assistant = tmp_path / ".assistant"
-    vault_root.mkdir(parents=True, exist_ok=True)
-    repository = VaultRepository(vault_root, assistant)
+    vault.mkdir(exist_ok=True)
+    repository = VaultRepository(vault, assistant)
     memory = MemoryEngine.open(assistant / "memory.sqlite3", repository)
     store = SQLiteRuntimeStore(assistant / "runtime.sqlite3")
     model = ScriptedModel(script=list(script))
@@ -231,7 +289,6 @@ def _runtime(tmp_path: Path, script: list[dict[str, object]]) -> tuple[Assistant
         memory=memory,
         store=store,
         skills=SkillsLoader(SKILLS),
-        config=RuntimeConfig(),
         model=model,
         clock=lambda: NOW,
     )

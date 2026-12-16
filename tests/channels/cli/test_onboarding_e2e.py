@@ -2,30 +2,19 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
 from rich.console import Console
 
 from obsidian_okf_assistant.agent.models import RuntimeConfig, TurnOrigin, TurnRequest
-from obsidian_okf_assistant.agent.onboarding import (
-    DomainProfile,
-    GoalEntry,
-    GovernanceProfile,
-    MethodologyProfile,
-    OnboardingBlockId,
-    OnboardingPatch,
-    OnboardingStatus,
-    OperationalRigidity,
-    RoutineProfile,
-    StyleProfile,
-)
+from obsidian_okf_assistant.agent.onboarding import OnboardingStatus
 from obsidian_okf_assistant.agent.runtime import AssistantRuntime
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
 from obsidian_okf_assistant.channels.cli.init_wizard import run_init_wizard
 from obsidian_okf_assistant.memory.engine import MemoryEngine
-from obsidian_okf_assistant.memory.models import MemoryQuery
 from obsidian_okf_assistant.vault.repository import VaultRepository
 from tests.channels.cli.harness import tool_call
 from tests.channels.cli.scripted import ScriptedModel
@@ -57,96 +46,47 @@ def test_init_then_interview_then_batch_approval(tmp_path: Path) -> None:
     runtime = _runtime(
         tmp_path,
         [
+            {"content": '{"action": "side_task"}'},
             {
                 "tool_calls": [
                     tool_call(
-                        "save_onboarding_progress",
-                        {"patch_json": _partial().model_dump_json(), "increment_reask": False},
-                    ),
-                    tool_call(
                         "create_inbox_note",
                         {"source_path": "Inbox/desvio.md", "content": _INBOX},
-                    ),
+                    )
                 ]
             },
-            {"content": "sigo en metodología"},
+            {"content": "anotado"},
+            {
+                "content": json.dumps(
+                    {
+                        "action": "propose",
+                        "areas": [{"label": "Trabajo", "tags": ["tareas"]}],
+                        "relations": [],
+                    }
+                )
+            },
+            {"content": '{"action": "confirm", "areas": [], "relations": []}'},
         ],
     )
     try:
         runtime.store.create_task("alta", "alta", NOW)
-        runtime.run_turn(TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="hola"))
-        state = runtime.store.get_onboarding_state()
-        assert state.status is OnboardingStatus.INTERVIEW_IN_PROGRESS
-        assert state.current_block is OnboardingBlockId.METHODOLOGY
-        assert state.reask_count.methodology == 0
+        runtime.run_turn(TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="anotá esto"))
         assert (tmp_path / "notes" / "Inbox" / "desvio.md").is_file()
-    finally:
-        _close(runtime)
-
-    resumed = _runtime(
-        tmp_path,
-        [
-            {
-                "tool_calls": [
-                    tool_call(
-                        "save_onboarding_progress",
-                        {"patch_json": _rest().model_dump_json(), "increment_reask": False},
-                    )
-                ]
-            },
-            {"content": "completo"},
-            {
-                "tool_calls": [
-                    tool_call(
-                        "propose_onboarding_commit",
-                        {"task_id": "alta", "summary": "cerrar el alta"},
-                    )
-                ]
-            },
-            {"content": "queda la tarjeta"},
-        ],
-    )
-    try:
-        assert resumed.store.get_onboarding_state().current_block is OnboardingBlockId.METHODOLOGY
-        resumed.run_turn(TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="sigo"))
-        assert resumed.store.get_onboarding_state().current_block is OnboardingBlockId.GOVERNANCE
-        resumed.run_turn(TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="cerremos"))
-        pending = resumed.list_pending_cards(now=NOW)
+        runtime.run_turn(
+            TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="trabajo y tareas")
+        )
+        runtime.run_turn(TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="listo"))
+        pending = runtime.list_pending_cards(now=NOW)
         assert len(pending) == 1
         assert pending[0].operation == "onboarding_commit"
-        assert not (tmp_path / "notes" / "_meta" / "domains.md").exists()
-        approved = resumed.approve_card(pending[0].command_id, "pablo", now=NOW)
+        assert not (tmp_path / "notes" / "_meta" / "schema.md").exists()
+        approved = runtime.approve_card(pending[0].command_id, "pablo", now=NOW)
         assert approved.status.value == "SUCCEEDED"
-        assert resumed.store.get_onboarding_state().status is OnboardingStatus.COMPLETED
-        for name in ("domains.md", "goals.md", "routines.md", "profile.md"):
-            assert (tmp_path / "notes" / "_meta" / name).is_file()
-        for name in ("assistant.yaml", "vault_config.yaml", "governance.yaml"):
-            assert (tmp_path / ".assistant" / name).is_file()
-        found = resumed.memory.query(
-            MemoryQuery(text="Trabajo", scopes=("trabajo",), include_vault=False)
-        )
-        assert any(item.scope == "trabajo" and "Trabajo" in item.text for item in found.facts)
+        assert runtime.store.get_onboarding_state().status is OnboardingStatus.COMPLETED
+        assert (tmp_path / "notes" / "_meta" / "schema.md").is_file()
+        assert (tmp_path / ".assistant" / "assistant.yaml").is_file()
     finally:
-        _close(resumed)
-
-
-def _partial() -> OnboardingPatch:
-    return OnboardingPatch(
-        domains=(DomainProfile(slug="trabajo", title="Trabajo", description="Proyectos"),),
-        goals=(GoalEntry(slug="lanzar", statement="Lanzar el asistente"),),
-        style=StyleProfile(tone="directo"),
-    )
-
-
-def _rest() -> OnboardingPatch:
-    return OnboardingPatch(
-        methodology=MethodologyProfile(
-            rigidity=OperationalRigidity.SEMI_STRUCTURED,
-            summary="Tableros semanales",
-        ),
-        routines=RoutineProfile(cadence="semanal"),
-        governance=GovernanceProfile(approval="human", constraints=("sin git en el vault",)),
-    )
+        _close(runtime)
 
 
 def _answers(vault: str) -> object:

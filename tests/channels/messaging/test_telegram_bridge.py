@@ -157,6 +157,7 @@ def test_voice_turn_opens_onboarding_and_the_card_approves_once(tmp_path: Path) 
     note.write_text(_ORIGINAL, encoding="utf-8")
     model = ScriptedModel(
         script=[
+            {"content": '{"action": "side_task"}'},
             {
                 "tool_calls": [
                     tool_call(
@@ -196,8 +197,8 @@ def test_voice_turn_opens_onboarding_and_the_card_approves_once(tmp_path: Path) 
         assert voice.paths[0].suffix == ".oga"
         assert not voice.paths[0].exists()
         assert len(seen) == 1
-        assert "ONBOARDING_STATE" in seen[0].dynamic_block
-        assert "INTERVIEW_IN_PROGRESS" in seen[0].dynamic_block
+        assert "ONBOARDING_STATE" not in seen[0].dynamic_block
+        assert runtime.store.get_onboarding_state().status is OnboardingStatus.INTERVIEW_IN_PROGRESS
         assert runtime.store.get_onboarding_state().status is OnboardingStatus.INTERVIEW_IN_PROGRESS
         assert runtime.store.get_task("tg-42").title == TELEGRAM_PROVENANCE
         blob = json.dumps(api.sent, ensure_ascii=False)
@@ -467,6 +468,64 @@ def test_commands_limits_and_missing_voice_do_not_call_the_model(tmp_path: Path)
         assert bridge.poll_once() == 1
         assert model.requests == []
         assert any("uv sync --extra voice" in str(item["text"]) for item in api.sent)
+    finally:
+        _close(runtime, store, bridge, client)
+
+
+def test_onboarding_opening_is_sent_once_and_not_repeated_after_an_error(
+    tmp_path: Path,
+) -> None:
+    runtime, _model = _runtime(
+        tmp_path,
+        ScriptedModel(
+            script=[
+                {
+                    "content": (
+                        '{"action":"propose","areas":[{"label":"Trabajo","tags":["casa"]}],'
+                        '"relations":[]}'
+                    )
+                }
+            ]
+        ),
+    )
+    runtime.store.set_onboarding_status(OnboardingStatus.INFRA_READY, datetime.now(UTC))
+    store = SQLiteInboxStore(tmp_path / ".assistant" / "messaging.sqlite3")
+    api = Api([_text(1, 42, "trabajo y casa")])
+    bridge, client = _open(tmp_path, runtime, store, api, None)
+    try:
+        assert bridge.send_onboarding_opening() == 1
+        assert (
+            runtime.store.get_onboarding_state().status is OnboardingStatus.INTERVIEW_IN_PROGRESS
+        )
+        assert "áreas principales" in str(api.sent[0]["text"])
+        assert bridge.send_onboarding_opening() == 0
+        assert len(api.sent) == 1
+        assert bridge.poll_once() == 1
+        answer = str(api.sent[-1]["text"])
+        assert "📂 Trabajo" in answer
+        assert "#casa" in answer
+        state = runtime.store.get_onboarding_state()
+        assert state.draft.areas[0].id == "trabajo"
+        assert state.draft.areas[0].tags == ("casa",)
+    finally:
+        _close(runtime, store, bridge, client)
+
+
+def test_a_voice_decode_error_does_not_kill_the_poll(tmp_path: Path) -> None:
+    runtime, model = _runtime(tmp_path, ScriptedModel(script=[]))
+    store = SQLiteInboxStore(tmp_path / ".assistant" / "messaging.sqlite3")
+    api = Api([_voice(1, 42, duration=2, file_size=10)])
+
+    class Broken:
+        def transcribe(self, audio_path: Path, *, language: str | None = None) -> str:
+            del audio_path, language
+            raise TypeError("metadata_errors")
+
+    bridge, client = _open(tmp_path, runtime, store, api, Broken())
+    try:
+        assert bridge.poll_once() == 1
+        assert model.requests == []
+        assert any("No pude transcribir" in str(item["text"]) for item in api.sent)
     finally:
         _close(runtime, store, bridge, client)
 

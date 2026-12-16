@@ -21,6 +21,10 @@ from obsidian_okf_assistant.agent.models import (
     TurnOrigin,
     TurnRequest,
 )
+from obsidian_okf_assistant.agent.onboarding import (
+    OnboardingStatus,
+    onboarding_opening,
+)
 from obsidian_okf_assistant.agent.runtime import AssistantRuntime
 from obsidian_okf_assistant.agent.tasks_reminders import (
     ReminderRecord,
@@ -372,6 +376,38 @@ class TelegramBridge:
             roundtrip=roundtrip,
         )
 
+    def send_onboarding_opening(self) -> int:
+        """Manda la primera pregunta si el alta no llegó todavía. No usa el modelo."""
+        state = self.runtime.store.get_onboarding_state()
+        if state.status not in {
+            OnboardingStatus.INFRA_READY,
+            OnboardingStatus.INTERVIEW_IN_PROGRESS,
+            OnboardingStatus.AWAITING_CONFIRMATION,
+        }:
+            return 0
+        if state.status is OnboardingStatus.INFRA_READY:
+            self.runtime.store.set_onboarding_status(
+                OnboardingStatus.INTERVIEW_IN_PROGRESS,
+                self.runtime._clock(),
+            )
+        state = self.runtime.store.get_onboarding_state()
+        text = onboarding_opening(state)
+        sent = 0
+        for user_id in self.settings.allowed_user_ids:
+            session_id = f"tg-{user_id}"
+            prior = self.runtime.store.session_messages(session_id)
+            if any(role == "assistant" and content == text for role, content in prior):
+                continue
+            self._send(user_id, text)
+            moment = self.runtime._clock()
+            self.runtime.ensure_task(session_id, TELEGRAM_PROVENANCE, now=moment)
+            if not prior:
+                self.runtime.store.append_session_message(session_id, "system", text, moment)
+            self.runtime.store.append_session_message(session_id, "assistant", text, moment)
+            self._info("alta enviada chat_id=%s", user_id)
+            sent += 1
+        return sent
+
     def poll_once(self) -> int:
         params = {"timeout": str(self.settings.poll_timeout_seconds)}
         offset = self._offset()
@@ -458,7 +494,7 @@ class TelegramBridge:
             self._guard(chat_id, lambda: self._on_command(chat_id, name, argument))
             return
         self._info("recibido user_id=%s chat_id=%s kind=%s", user_id, chat_id, "text")
-        self._guard(chat_id, lambda: self._converse(chat_id, text))
+        self._guard(chat_id, lambda: self._converse(chat_id, text, heard=text))
 
     def _on_voice(
         self,
@@ -499,11 +535,23 @@ class TelegramBridge:
         except VoiceTranscriptionError as exc:
             self._send(chat_id, str(exc))
             return
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            self._log(_LOG.warning, "transcripcion falló: %s", type(exc).__name__)
+            self._send(
+                chat_id,
+                "No pude transcribir ese audio. Probá de nuevo o seguí por texto.",
+            )
+            return
         if text.strip() == "":
             self._send(chat_id, _VOICE_EMPTY)
             return
-        self._info("transcripcion lista user_id=%s chat_id=%s", user_id, chat_id)
-        self._guard(chat_id, lambda: self._converse(chat_id, text))
+        self._info(
+            "transcripcion lista user_id=%s chat_id=%s texto=%s",
+            user_id,
+            chat_id,
+            _preview(text),
+        )
+        self._guard(chat_id, lambda: self._converse(chat_id, text, heard=text))
 
     def dispatch_due_reminders(self) -> int:
         """Manda cada aviso vencido una sola vez. Un fallo de red suma un intento."""
@@ -581,7 +629,7 @@ class TelegramBridge:
             return
         self._send(chat_id, _cards_text(self.runtime))
 
-    def _converse(self, chat_id: int, text: str) -> None:
+    def _converse(self, chat_id: int, text: str, *, heard: str = "") -> None:
         session_id = f"tg-{chat_id}"
         before = {card.command_id for card in self.runtime.list_pending_cards()}
         self.runtime.session_id = session_id
@@ -596,8 +644,9 @@ class TelegramBridge:
                 target_chat_id=str(chat_id),
             )
         )
-        self._send(chat_id, result.reply)
-        self._info("respuesta enviada chat_id=%s", chat_id)
+        reply = _visible_reply(result.reply, heard, self.runtime.store.get_onboarding_state())
+        self._send(chat_id, reply)
+        self._info("respuesta enviada chat_id=%s texto=%s", chat_id, _preview(reply))
         for card in self.runtime.list_pending_cards():
             if card.command_id not in before:
                 self._send_card(chat_id, card)
@@ -824,6 +873,18 @@ class TelegramBridge:
             detail = self._redact(description or "respuesta de telegram inesperada")
             raise TelegramBridgeError(detail, transient=False)
         return payload
+
+
+def _preview(text: str, limit: int = 180) -> str:
+    flat = " ".join(text.split())
+    if len(flat) <= limit:
+        return flat
+    return f"{flat[: limit - 1]}…"
+
+
+def _visible_reply(reply: str, heard: str, state: object) -> str:
+    del heard, state
+    return reply
 
 
 def _cards_text(runtime: AssistantRuntime) -> str:

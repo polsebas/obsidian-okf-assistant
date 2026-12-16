@@ -182,5 +182,67 @@ def _chain(tier: ModelTier) -> tuple[ModelTier, ...]:
 def _is_technical(exc: BaseException) -> bool:
     if isinstance(exc, (TimeoutError, ConnectionError, httpx.TimeoutException)):
         return True
+    if model_reply_unusable(str(exc)):
+        return True
     status = getattr(exc, "status_code", None)
     return isinstance(status, int) and 500 <= status <= 599
+
+
+_TOOL_FAMILIES = ("qwen3", "qwen2.5", "llama3.1", "llama3.2", "llama3.3", "mistral", "gemma2")
+_PREFERRED_TOOL_MODELS = ("qwen3:8b", "qwen2.5:7b", "llama3.1:8b", "mistral:7b")
+_EMBEDDING_MARKERS = ("embed", "bge-", "mxbai-embed", "nomic-embed", "snowflake-arctic-embed")
+
+
+def unique_model_ids(*ids: str) -> tuple[str, ...]:
+    """La lista configurada, sin vacíos ni repetidos, en el orden en que llegaron."""
+    found: list[str] = []
+    for raw in ids:
+        cleaned = raw.strip()
+        if cleaned and cleaned not in found:
+            found.append(cleaned)
+    return tuple(found)
+
+
+def model_reply_unusable(text: str) -> bool:
+    """El modelo no puede correr este asistente. Hay que probar otro."""
+    folded = text.casefold()
+    if "does not support tools" in folded:
+        return True
+    if "status code: 400" in folded and "tool" in folded:
+        return True
+    return "model not found" in folded or "try pulling" in folded
+
+
+def suggest_tool_model(failed: tuple[str, ...], installed: tuple[str, ...] = ()) -> str:
+    """Un modelo que sí acepta herramientas, ya instalado si hay uno."""
+    blocked = set(failed)
+    for name in installed:
+        if name in blocked or _is_embedding(name):
+            continue
+        family = name.split(":", 1)[0]
+        if any(family == item or family.startswith(f"{item}") for item in _TOOL_FAMILIES):
+            if family.startswith("qwen3") and "embed" in name.casefold():
+                continue
+            return name
+    for preferred in _PREFERRED_TOOL_MODELS:
+        if preferred not in blocked:
+            return preferred
+    return "llama3.1:8b"
+
+
+def fallback_reply(failed: tuple[str, ...], installed: tuple[str, ...] = ()) -> str:
+    suggestion = suggest_tool_model(failed, installed)
+    names = ", ".join(failed) if failed else "ninguno"
+    if suggestion in set(installed):
+        how = "Ya lo tenés instalado. Ponelo como modelo principal."
+    else:
+        how = f"Si no lo tenés: ollama pull {suggestion}."
+    return (
+        f"Ninguno de estos modelos puede usar las herramientas: {names}. "
+        f"Uno que sí funciona es {suggestion}. {how}"
+    )
+
+
+def _is_embedding(name: str) -> bool:
+    folded = name.casefold()
+    return any(marker in folded for marker in _EMBEDDING_MARKERS)

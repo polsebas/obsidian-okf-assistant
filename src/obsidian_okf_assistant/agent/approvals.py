@@ -19,11 +19,13 @@ from obsidian_okf_assistant.agent.models import (
     TaskStatus,
 )
 from obsidian_okf_assistant.agent.onboarding import (
-    ONBOARDING_SOURCE,
+    SCHEMA_PATH,
     OnboardingCommitBundle,
+    OnboardingPhase,
     OnboardingStatus,
     canonical_hash,
-    publish_onboarding_commit,
+    publish_schema_commit,
+    schema_diff,
 )
 from obsidian_okf_assistant.agent.policy import (
     PolicyEngine,
@@ -188,24 +190,27 @@ class ApprovalService:
     ) -> ApprovalCard:
         moment = now or self._clock()
         canonical = bundle.canonical()
-        if canonical_hash(canonical) != bundle.payload_hash:
-            raise ApprovalError("el hash del lote no coincide")
+        digest = canonical_hash(canonical)
+        diff, expected = schema_diff(self.vault, bundle.schema_markdown)
         command_id = _command_id("onboarding")
         self.store.create_mutation(
             command_id=command_id,
             task_id=task_id,
-            source_path=ONBOARDING_SOURCE,
+            source_path=SCHEMA_PATH,
             created_at=moment,
             risk=RiskClass.HIGH,
-            expected_sha256=None,
+            expected_sha256=expected,
         )
         self.store.set_mutation_payload(
             command_id,
             kind="onboarding_commit",
             payload_json=_dump(
                 {
+                    "assistant_yaml_updates": bundle.assistant_yaml_updates,
                     "canonical": canonical,
+                    "expected_sha256": expected,
                     "kind": "onboarding_commit",
+                    "schema_markdown": bundle.schema_markdown,
                 }
             ),
         )
@@ -213,13 +218,13 @@ class ApprovalService:
             command_id,
             MutationStatus.PREPARED,
             moment,
-            approved_payload_hash=bundle.payload_hash,
+            approved_payload_hash=digest,
         )
         card = self.store.create_approval_card(
             command_id=command_id,
-            approved_payload_hash=bundle.payload_hash,
-            expected_sha256=None,
-            unified_diff=_with_summary(summary, bundle.unified_diff),
+            approved_payload_hash=digest,
+            expected_sha256=expected,
+            unified_diff=_with_summary(summary, diff),
             created_at=moment,
             ttl_seconds=self.config.approval_ttl_seconds,
         )
@@ -298,7 +303,17 @@ class ApprovalService:
             self._move(mutation.task_id, TaskStatus.RUNNING, moment)
         kind, _payload = self.store.mutation_payload(command_id)
         if kind == "onboarding_commit":
-            self.store.set_onboarding_status(OnboardingStatus.INTERVIEW_IN_PROGRESS, moment)
+            current = self.store.get_onboarding_state()
+            self.store.save_onboarding_state(
+                current.model_copy(
+                    update={
+                        "pending_card_id": None,
+                        "phase": OnboardingPhase.REVIEWING,
+                        "status": OnboardingStatus.INTERVIEW_IN_PROGRESS,
+                    }
+                ),
+                moment,
+            )
         return record
 
     def reconcile_uncertain(
@@ -344,8 +359,17 @@ class ApprovalService:
 
     def _apply(self, command_id: str, kind: str, payload: dict[str, object]) -> None:
         if kind == "onboarding_commit":
-            publish_onboarding_commit(self.vault, self.memory, payload, self._clock())
-            self.store.set_onboarding_status(OnboardingStatus.COMPLETED, self._clock())
+            publish_schema_commit(self.vault, payload)
+            current = self.store.get_onboarding_state()
+            self.store.save_onboarding_state(
+                current.model_copy(
+                    update={
+                        "pending_card_id": None,
+                        "status": OnboardingStatus.COMPLETED,
+                    }
+                ),
+                self._clock(),
+            )
             return
         if kind == "delete":
             expected = _optional_str(payload, "expected_sha256")

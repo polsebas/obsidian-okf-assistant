@@ -146,6 +146,8 @@ Skills en `skills/<name>/SKILL.md`, contrato `agentskills.io`.
 
 La escalera intenta el peldaño pedido y, si hace falta, el siguiente: `router → primary → heavy`.
 
+Si un modelo dice que no puede usar herramientas (`does not support tools`, HTTP 400), el turno prueba el siguiente id de esa lista sin repetir el mismo nombre. Si ninguno sirve, la respuesta nombra uno que sí: un modelo ya instalado que no sea de embeddings, o `qwen3:8b` / `llama3.1:8b` para bajar con `ollama pull`.
+
 Circuit breaker por peldaño, ante error técnico de proveedor: timeout, conexión rechazada o HTTP 5xx. El peldaño queda abierto un cooldown y el llamado pasa al siguiente disponible.
 
 Fail-closed: si la guarda de presupuesto o el Ledger lanzan `BudgetExceededError` o `MemoryPersistenceError`, no se abre el breaker y no se cambia de modelo. La excepción se propaga en el acto.

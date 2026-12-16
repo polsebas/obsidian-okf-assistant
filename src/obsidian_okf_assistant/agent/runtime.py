@@ -10,11 +10,18 @@ from pathlib import Path
 from typing import Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import httpx
 from agno.agent import Agent
 
 from obsidian_okf_assistant.agent.approvals import ApprovalService
 from obsidian_okf_assistant.agent.errors import AgentError, BudgetExceededError, SelfWaitError
-from obsidian_okf_assistant.agent.model_ladder import ModelFactory, ModelSpec
+from obsidian_okf_assistant.agent.model_ladder import (
+    ModelFactory,
+    ModelSpec,
+    fallback_reply,
+    model_reply_unusable,
+    unique_model_ids,
+)
 from obsidian_okf_assistant.agent.models import (
     ApprovalCard,
     MutationRecord,
@@ -27,9 +34,18 @@ from obsidian_okf_assistant.agent.models import (
     TurnResult,
 )
 from obsidian_okf_assistant.agent.onboarding import (
-    OnboardingService,
+    CARD_MESSAGE,
+    CLARIFY_MESSAGE,
+    OPEN_QUESTION,
+    RESUME_LINE,
+    WAITING_MESSAGE,
+    OnboardingPhase,
     OnboardingStatus,
-    render_onboarding_block,
+    compile_onboarding_bundle,
+    is_short_greeting,
+    normalize_schema_draft,
+    parse_schema_json,
+    render_schema_tree,
 )
 from obsidian_okf_assistant.agent.policy import PolicyEngine, ToolGateway, load_inbox_mode
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
@@ -45,7 +61,9 @@ from obsidian_okf_assistant.agent.tools import (
     start_turn_task,
 )
 from obsidian_okf_assistant.memory.engine import MemoryEngine
+from obsidian_okf_assistant.memory.errors import MemoryPersistenceError
 from obsidian_okf_assistant.memory.models import MemoryQuery, SyncReport
+from obsidian_okf_assistant.memory.redaction import redact_and_truncate
 from obsidian_okf_assistant.vault.repository import VaultRepository
 
 _CONSTITUTION = (
@@ -56,7 +74,7 @@ _CONSTITUTION = (
 _TOOL_RULES = (
     "Herramientas: read_note, search_memory, expand_evidence, audit_unlinked, "
     "load_skill, load_skill_resource, record_semantic_fact, create_inbox_note, "
-    "propose_write, propose_delete, save_onboarding_progress, propose_onboarding_commit, "
+    "propose_write, propose_delete, "
     "add_task, list_tasks, complete_task, schedule_reminder, list_reminders, cancel_reminder. "
     "add_task guarda un pendiente por ámbito y no escribe archivos. "
     "schedule_reminder solo si la persona pidió un aviso, usando el canal del bloque dinámico. "
@@ -113,7 +131,6 @@ class AssistantRuntime:
             else load_inbox_mode(vault.assistant_data_dir)
         )
         self.policy = PolicyEngine(store, vault, inbox_mode=mode)
-        self.onboarding = OnboardingService(store)
         self.tasks = TaskReminderService(
             store,
             clock_fn=self._clock,
@@ -133,12 +150,13 @@ class AssistantRuntime:
             vault=vault,
             skills=skills,
             approvals=self.approvals,
-            onboarding=self.onboarding,
             tasks=self.tasks,
             clock=self._clock,
         )
         self.tools = build_agent_tools(self.gateway)
         self._static_prefix = _static_prefix(skills)
+        self._use_model_chain = model is None
+        self._preferred_model_id: str | None = None
         resolved: Any = model if model is not None else _default_model(self.config)
         self.agent = Agent(
             name="obsidian-okf-assistant",
@@ -172,17 +190,35 @@ class AssistantRuntime:
         if request.origin is TurnOrigin.USER:
             self._open_interview_if_ready(moment)
         streak = self.store.record_turn(request.task_id, request.origin, moment)
+        interview = self.store.get_onboarding_state()
         dynamic = self.build_dynamic_block(request)
+        if (
+            request.origin is TurnOrigin.USER
+            and interview.status is OnboardingStatus.INTERVIEW_IN_PROGRESS
+        ):
+            reply = self._conduct_onboarding(request)
+            self._remember(moment, f"{dynamic}\n\n[TURNO]\n{request.text}", reply)
+            return TurnResult(
+                task_id=request.task_id,
+                origin=request.origin,
+                text=request.text,
+                autonomous_streak=streak,
+                reply=reply,
+                static_prefix=self._static_prefix,
+                dynamic_block=dynamic,
+            )
         user_message = f"{dynamic}\n\n[TURNO]\n{request.text}"
-        if self.agent.model is None:
+        if not self._use_model_chain and self.agent.model is None:
             raise AgentError("el runtime no tiene modelo")
         before = {card.command_id for card in self.list_pending_cards()}
         task_token = start_turn_task(request.task_id)
         channel_token = start_turn_channel(request.target_channel, request.target_chat_id)
         token = start_tool_observations()
         try:
-            output = self.agent.run(user_message, session_id=self.session_id)
-            reply = _reply(output)
+            if self._use_model_chain:
+                reply = self._run_with_model_chain(user_message)
+            else:
+                reply = _reply(self.agent.run(user_message, session_id=self.session_id))
             fresh = tuple(card for card in self.list_pending_cards() if card.command_id not in before)
             notes = finish_tool_observations(token)
         except Exception:
@@ -229,13 +265,142 @@ class AssistantRuntime:
                 f"omitted_by_topk_facts={report.omitted_by_topk_facts} "
                 f"omitted_by_topk_passages={report.omitted_by_topk_passages}]"
             )
-        interview = self.store.get_onboarding_state()
-        if interview.status in {
-            OnboardingStatus.INTERVIEW_IN_PROGRESS,
-            OnboardingStatus.AWAITING_CONFIRMATION,
-        }:
-            lines.append(render_onboarding_block(interview))
         return "\n".join(lines)
+
+    def _conduct_onboarding(self, request: TurnRequest) -> str:
+        state = self.store.get_onboarding_state()
+        if state.status is OnboardingStatus.AWAITING_CONFIRMATION:
+            return WAITING_MESSAGE
+        safe = redact_and_truncate(request.text).text
+        reviewing = state.phase is OnboardingPhase.REVIEWING
+        if not reviewing and is_short_greeting(safe):
+            return OPEN_QUESTION
+        parsed = self._schema_json(_schema_prompt(state, safe), reviewing=reviewing)
+        if parsed is None:
+            return CLARIFY_MESSAGE
+        action = parsed.get("action")
+        if action == "side_task":
+            reply = self._delegate_tools(request)
+            return f"{reply}\n\n{RESUME_LINE}".strip()
+        if not reviewing:
+            if action != "propose":
+                return OPEN_QUESTION
+            draft = normalize_schema_draft(parsed.get("areas"), parsed.get("relations"))
+            if not draft.areas:
+                return OPEN_QUESTION
+            self.store.save_onboarding_state(
+                state.model_copy(
+                    update={
+                        "draft": draft,
+                        "phase": OnboardingPhase.REVIEWING,
+                        "raw_inputs": state.raw_inputs + (safe,),
+                        "status": OnboardingStatus.INTERVIEW_IN_PROGRESS,
+                    }
+                ),
+                self._clock(),
+            )
+            return render_schema_tree(draft)
+        if action == "confirm":
+            incoming = normalize_schema_draft(parsed.get("areas"), parsed.get("relations"))
+            draft = incoming if incoming.areas else state.draft
+            if not draft.areas:
+                return CLARIFY_MESSAGE
+            self.store.save_onboarding_state(
+                state.model_copy(
+                    update={"draft": draft, "raw_inputs": state.raw_inputs + (safe,)}
+                ),
+                self._clock(),
+            )
+            bundle = compile_onboarding_bundle(draft)
+            card = self.approvals.prepare_onboarding_commit(
+                request.task_id,
+                bundle,
+                bundle.summary,
+            )
+            current = self.store.get_onboarding_state()
+            self.store.save_onboarding_state(
+                current.model_copy(update={"draft": draft, "pending_card_id": card.command_id}),
+                self._clock(),
+            )
+            return CARD_MESSAGE
+        if action != "revise":
+            return CLARIFY_MESSAGE
+        draft = normalize_schema_draft(parsed.get("areas"), parsed.get("relations"))
+        if not draft.areas:
+            return CLARIFY_MESSAGE
+        self.store.save_onboarding_state(
+            state.model_copy(
+                update={"draft": draft, "raw_inputs": state.raw_inputs + (safe,)}
+            ),
+            self._clock(),
+        )
+        return render_schema_tree(draft)
+
+    def _schema_json(self, prompt: str, *, reviewing: bool) -> dict[str, object] | None:
+        parsed = parse_schema_json(self._model_text(prompt), reviewing=reviewing)
+        if parsed is not None:
+            return parsed
+        repair = (
+            "El JSON anterior no sirve. Devolvé solo un objeto JSON. "
+            "areas es una lista y relations es una lista. Sin texto alrededor. "
+        )
+        if reviewing:
+            repair += "action es confirm, revise o side_task."
+        else:
+            repair += "action es propose, ask_more o side_task."
+        return parse_schema_json(self._model_text(repair), reviewing=reviewing)
+
+    def _model_text(self, prompt: str) -> str:
+        from agno.models.message import Message
+        from ollama import ResponseError
+
+        model = self.agent.model
+        invoke = getattr(model, "invoke", None)
+        if not callable(invoke):
+            return ""
+        try:
+            response = invoke(
+                [Message(role="user", content=prompt)],
+                Message(role="assistant", content=""),
+            )
+        except (
+            AttributeError,
+            IndexError,
+            ResponseError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+            OSError,
+            httpx.HTTPError,
+        ) as exc:
+            _LOG.warning("la llamada al esquema falló: %s", type(exc).__name__)
+            return ""
+        content = getattr(response, "content", None)
+        return "" if content is None else str(content)
+
+    def _delegate_tools(self, request: TurnRequest) -> str:
+        dynamic = self.build_dynamic_block(request)
+        user_message = f"{dynamic}\n\n[TURNO]\n{request.text}"
+        before = {card.command_id for card in self.list_pending_cards()}
+        task_token = start_turn_task(request.task_id)
+        channel_token = start_turn_channel(request.target_channel, request.target_chat_id)
+        token = start_tool_observations()
+        try:
+            if self._use_model_chain:
+                reply = self._run_with_model_chain(user_message)
+            else:
+                reply = _reply(self.agent.run(user_message, session_id=self.session_id))
+            fresh = tuple(card for card in self.list_pending_cards() if card.command_id not in before)
+            notes = finish_tool_observations(token)
+        except Exception:
+            finish_tool_observations(token)
+            raise
+        finally:
+            finish_turn_channel(channel_token)
+            finish_turn_task(task_token)
+        if reply.strip() == "":
+            reply = self._spoken_reply(request.task_id, fresh, notes)
+        return reply
 
     def _open_interview_if_ready(self, moment: datetime) -> None:
         state = self.store.get_onboarding_state()
@@ -291,6 +456,48 @@ class AssistantRuntime:
 
     def sync_vault(self) -> SyncReport:
         return self.memory.sync_vault()
+
+    def _run_with_model_chain(self, user_message: str) -> str:
+        ids = unique_model_ids(
+            self._preferred_model_id or "",
+            self.config.router_model,
+            self.config.primary_model,
+            self.config.heavy_model,
+        )
+        failed: list[str] = []
+        for model_id in ids:
+            self.agent.model = cast(Any, ModelFactory().build(self._spec(model_id)))
+            try:
+                reply = _reply(self.agent.run(user_message, session_id=self.session_id))
+            except (BudgetExceededError, MemoryPersistenceError):
+                raise
+            except Exception as exc:
+                if not model_reply_unusable(str(exc)):
+                    raise
+                reply = str(exc)
+            if not model_reply_unusable(reply):
+                if failed:
+                    _LOG.info("sigo con el modelo %s", model_id)
+                self._preferred_model_id = model_id
+                return reply
+            failed.append(model_id)
+            _LOG.warning("el modelo %s no acepta herramientas, pruebo otro", model_id)
+        installed = (
+            _installed_ollama_models(self.config.ollama_host)
+            if self.config.provider == "ollama"
+            else ()
+        )
+        return fallback_reply(tuple(failed), installed)
+
+    def _spec(self, model_id: str) -> ModelSpec:
+        return ModelSpec(
+            provider=self.config.provider,
+            model_id=model_id,
+            host=self.config.llm_base_url or self.config.ollama_host,
+            think=self.config.ollama_think,
+            base_url=self.config.llm_base_url,
+            api_key=self.config.llm_api_key,
+        )
 
     def _spoken_reply(
         self,
@@ -363,8 +570,56 @@ def _valid_zone(name: str) -> str:
     return name
 
 
+def _schema_prompt(state: object, text: str) -> str:
+    from obsidian_okf_assistant.agent.onboarding import OnboardingPhase, OnboardingState
+
+    if not isinstance(state, OnboardingState):
+        return text
+    prior = "\n".join(f"- {item}" for item in state.raw_inputs)
+    if state.phase is OnboardingPhase.REVIEWING:
+        draft = state.draft.model_dump(mode="json")
+        return (
+            "Revisá el esquema de notas. Devolvé solo JSON con action "
+            "(confirm, revise o side_task), areas y relations. "
+            "confirm si la persona dice que así está bien. "
+            "revise si pide un cambio. side_task si pide anotar una nota o una tarea suelta. "
+            "No repitas el texto de la persona. No uses tools.\n"
+            f"Esquema actual: {draft}\n"
+            f"Ya dicho:\n{prior}\n\nNuevo:\n{text}"
+        )
+    return (
+        "Extraé un esquema de notas. Devolvé solo JSON con action "
+        "(propose, ask_more o side_task), areas como lista de {label, tags} "
+        "y relations como lista de {source, target, note}. "
+        "side_task si pide anotar una nota suelta o una tarea, no el esquema. "
+        "No repitas el texto de la persona. No uses tools.\n"
+        f"Ya dicho:\n{prior}\n\nNuevo:\n{text}"
+    )
+
+
 def _static_prefix(skills: SkillsLoader) -> str:
     return f"{_CONSTITUTION}{skills.render_level1_catalog()}\n{_TOOL_RULES}"
+
+
+def _installed_ollama_models(host: str) -> tuple[str, ...]:
+    try:
+        response = httpx.get(f"{host.rstrip('/')}/api/tags", timeout=2.0)
+    except (httpx.HTTPError, OSError, ValueError):
+        return ()
+    if response.status_code != 200:
+        return ()
+    try:
+        payload = response.json()
+    except ValueError:
+        return ()
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        return ()
+    names: list[str] = []
+    for item in models:
+        if isinstance(item, dict) and isinstance(item.get("name"), str):
+            names.append(str(item["name"]))
+    return tuple(names)
 
 
 def _default_model(config: RuntimeConfig) -> object:
