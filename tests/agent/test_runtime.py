@@ -108,6 +108,8 @@ def test_static_prefix_is_stable_and_dynamic_block_shows_pruning(tmp_path: Path)
         assert first.static_prefix == runtime.static_prefix
         assert _DATE.search(first.static_prefix) is None
         assert "vault-inbox-capture" in first.static_prefix
+        assert "Obsidian" not in first.static_prefix
+        assert " del vault" not in first.static_prefix
         assert "[MEMORY_PRUNING:" in first.dynamic_block
         assert "[active_operational_constraints]" in first.dynamic_block
         assert "restriccion-operativa-77" in first.dynamic_block

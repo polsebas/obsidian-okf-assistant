@@ -3,7 +3,7 @@ name: vault-inbox-capture
 description: >-
   Captura notas rápidas en Inbox/ cuando el usuario quiere volcar una idea,
   un enlace o un pendiente sin clasificarlo. Usar ante pedidos de capturar,
-  anotar en la bandeja o dejar una nota rápida en Obsidian.
+  anotar en la bandeja o dejar una nota rápida en el espacio de notas.
 metadata:
   version: "0.1.0"
   author: obsidian-okf-assistant

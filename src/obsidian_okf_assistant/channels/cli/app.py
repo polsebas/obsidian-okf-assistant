@@ -230,6 +230,7 @@ def build_runtime(settings: CLISettings, args: argparse.Namespace) -> AssistantR
             llm_api_key=settings.llm_api_key,
         ),
         timezone_name=settings.timezone_name,
+        inbox_mode=settings.inbox_mode,
         session_id=str(getattr(args, "session_id", "cli-default")),
     )
 

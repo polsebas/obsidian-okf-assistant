@@ -19,7 +19,11 @@ from obsidian_okf_assistant.agent.models import MutationStatus, RuntimeConfig, T
 from obsidian_okf_assistant.agent.policy import PolicyEngine, ReadNotePayload, ToolGateway
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
-from obsidian_okf_assistant.agent.tools import build_agent_tools
+from obsidian_okf_assistant.agent.tools import (
+    build_agent_tools,
+    finish_turn_task,
+    start_turn_task,
+)
 from obsidian_okf_assistant.memory.engine import MemoryEngine
 from obsidian_okf_assistant.memory.errors import MemoryPersistenceError
 from obsidian_okf_assistant.memory.models import MemoryQuery, OperationalEvent, OperationalEventType
@@ -148,6 +152,65 @@ def test_low_tools_run_and_unknown_tool_is_denied(tmp_path: Path) -> None:
         assert observed["ok"] is False
         assert observed["error_code"] == "VAULT_CONFLICT"
         assert any(event.event_type is OperationalEventType.TOOL_REJECTED for event in stack.events())
+    finally:
+        stack.close()
+
+
+def test_strict_inbox_prepares_a_card_until_approval(tmp_path: Path) -> None:
+    assistant = tmp_path / ".assistant"
+    assistant.mkdir()
+    (assistant / "governance.yaml").write_text(
+        "profile: strict\ninbox: approval_gated\n",
+        encoding="utf-8",
+    )
+    stack = Stack(tmp_path)
+    try:
+        assert stack.policy.inbox_mode == "approval_gated"
+        stack.task()
+        token = start_turn_task("tarea")
+        try:
+            prepared = stack.gateway.invoke(
+                "create_inbox_note",
+                {
+                    "source_path": "Inbox/estricta.md",
+                    "content": "---\ntype: note\n---\n\nestricta\n",
+                },
+            )
+        finally:
+            finish_turn_task(token)
+        assert prepared.startswith("PREPARED ")
+        note = stack.root / "Inbox" / "estricta.md"
+        assert not note.exists()
+        command_id = prepared.split()[1]
+        assert stack.store.get_mutation(command_id).status is MutationStatus.PREPARED
+        assert stack.store.get_task("tarea").status is TaskStatus.WAITING
+        approved = stack.approvals.approve_card(command_id, "auditor", now=NOW)
+        assert approved.status is MutationStatus.SUCCEEDED
+        assert note.read_text(encoding="utf-8") == "---\ntype: note\n---\n\nestricta\n"
+    finally:
+        stack.close()
+
+
+def test_conservative_inbox_still_writes_the_new_note(tmp_path: Path) -> None:
+    assistant = tmp_path / ".assistant"
+    assistant.mkdir()
+    (assistant / "governance.yaml").write_text(
+        "profile: conservative\ninbox: free\n",
+        encoding="utf-8",
+    )
+    stack = Stack(tmp_path)
+    try:
+        assert stack.policy.inbox_mode == "free"
+        created = stack.gateway.invoke(
+            "create_inbox_note",
+            {
+                "source_path": "Inbox/libre.md",
+                "content": "---\ntype: note\n---\n\nlibre\n",
+            },
+        )
+        assert created == "created Inbox/libre.md"
+        assert (stack.root / "Inbox" / "libre.md").is_file()
+        assert stack.store.pending_cards(NOW) == ()
     finally:
         stack.close()
 

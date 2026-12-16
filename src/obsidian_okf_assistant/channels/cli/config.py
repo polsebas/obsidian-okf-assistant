@@ -10,6 +10,8 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from obsidian_okf_assistant.agent.policy import inbox_mode_from_values
+
 _ASSIGNMENT = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
 
@@ -36,6 +38,7 @@ class CLISettings(BaseModel):
     provider: str = "ollama"
     llm_base_url: str | None = None
     llm_api_key: str | None = Field(default=None, repr=False)
+    inbox_mode: str = "free"
 
     @classmethod
     def load(cls, *, cwd: Path, base: Mapping[str, str] | None = None) -> CLISettings:
@@ -67,6 +70,10 @@ class CLISettings(BaseModel):
                 provider=_provider(merged),
                 llm_base_url=_llm_base_url(merged),
                 llm_api_key=_llm_api_key(merged),
+                inbox_mode=inbox_mode_from_values(
+                    merged.get("GOVERNANCE_INBOX"),
+                    merged.get("GOVERNANCE_PROFILE"),
+                ),
             )
         except ValidationError as exc:
             raise CLIConfigError("CLISettings inválido") from exc
@@ -180,6 +187,7 @@ def _yaml_environ(name: str, data: dict[str, object]) -> dict[str, str]:
     elif name == "governance.yaml":
         _put(found, "GOVERNANCE_PROFILE", data.get("profile"))
         _put(found, "GOVERNANCE_APPROVAL", data.get("approval"))
+        _put(found, "GOVERNANCE_INBOX", data.get("inbox"))
     return found
 
 

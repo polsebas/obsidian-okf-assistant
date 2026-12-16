@@ -67,6 +67,11 @@ def finish_turn_channel(token: Token[tuple[str, str] | None]) -> None:
     _TURN_CHANNEL.reset(token)
 
 
+def turn_task_id() -> str | None:
+    """Tarea del turno, si el runtime ya la fijó."""
+    return _TURN_TASK.get()
+
+
 def turn_channel() -> tuple[str | None, str | None]:
     current = _TURN_CHANNEL.get()
     if current is None:

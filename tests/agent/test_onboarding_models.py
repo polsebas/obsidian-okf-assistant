@@ -146,6 +146,28 @@ def test_state_survives_reopen_and_compilation_is_stable(tmp_path: Path, monkeyp
         reopened.close()
 
 
+def test_style_reask_defaults_to_directo(tmp_path: Path) -> None:
+    service = OnboardingService(SQLiteRuntimeStore(tmp_path / "runtime.sqlite3"))
+    try:
+        service.apply_patch(
+            OnboardingPatch(
+                domains=(DomainProfile(slug="casa", title="Casa"),),
+                methodology=MethodologyProfile(rigidity=OperationalRigidity.SEMI_STRUCTURED),
+                goals=(GoalEntry(slug="lista", statement="Tener la lista al día"),),
+                routines=RoutineProfile(cadence="semanal"),
+            )
+        )
+        service.apply_patch(OnboardingPatch(), increment_reask=True)
+        closed = service.apply_patch(OnboardingPatch(), increment_reask=True)
+        assert closed.action == "advance_with_defaults"
+        style = service.state().draft.style
+        assert style is not None
+        assert style.tone == "directo"
+        assert style.proactivity_level is ProactivityLevel.REACTIVE
+    finally:
+        service.store.close()
+
+
 def test_style_defaults_to_reactive_and_the_patch_accepts_another_level() -> None:
     style = StyleProfile(tone="directo")
     assert style.proactivity_level is ProactivityLevel.REACTIVE

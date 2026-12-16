@@ -8,6 +8,7 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
+import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from obsidian_okf_assistant.agent.errors import AgentError, PolicyDeniedError
@@ -26,6 +27,8 @@ from obsidian_okf_assistant.agent.tasks_reminders import (
     ReminderRecord,
     TaskReminderService,
     UserTaskRecord,
+    resolve_reminder_ref,
+    resolve_task_ref,
 )
 from obsidian_okf_assistant.memory.engine import MemoryEngine
 from obsidian_okf_assistant.memory.models import (
@@ -245,12 +248,48 @@ class ApprovalPreparer(Protocol):
         """Arma la tarjeta del lote. No escribe notas ni YAML."""
 
 
+def inbox_mode_from_values(inbox: object, profile: object) -> str:
+    """`approval_gated` solo si el archivo o el perfil lo piden. Si no, `free`."""
+    if isinstance(inbox, str):
+        cleaned = inbox.strip()
+        if cleaned == "approval_gated":
+            return "approval_gated"
+        if cleaned == "free":
+            return "free"
+    if isinstance(profile, str) and profile.strip() == "strict":
+        return "approval_gated"
+    return "free"
+
+
+def load_inbox_mode(assistant_dir: Path) -> str:
+    """Lee `.assistant/governance.yaml`. Sin archivo, o con inbox libre, queda `free`."""
+    path = assistant_dir / "governance.yaml"
+    if not path.is_file():
+        return "free"
+    try:
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return "approval_gated"
+    if not isinstance(loaded, dict):
+        return "approval_gated"
+    return inbox_mode_from_values(loaded.get("inbox"), loaded.get("profile"))
+
+
 class PolicyEngine:
     """PDP determinista. Si el store falla, la excepción sale y no hay permiso."""
 
-    def __init__(self, store: SQLiteRuntimeStore, vault: VaultRepository) -> None:
+    def __init__(
+        self,
+        store: SQLiteRuntimeStore,
+        vault: VaultRepository,
+        *,
+        inbox_mode: str | None = None,
+    ) -> None:
         self.store = store
         self.vault = vault
+        self.inbox_mode = (
+            load_inbox_mode(vault.assistant_data_dir) if inbox_mode is None else inbox_mode
+        )
 
     def evaluate(self, tool_name: str, payload: BaseModel) -> PolicyDecision:
         source_path = getattr(payload, "source_path", None)
@@ -269,7 +308,14 @@ class PolicyEngine:
                 effect=PolicyEffect.EXECUTE,
             )
         if tool_name == "create_inbox_note":
-            return self._inbox(payload)
+            decision = self._inbox(payload)
+            if self.inbox_mode == "approval_gated":
+                return PolicyDecision(
+                    tool_name=tool_name,
+                    risk=RiskClass.HIGH,
+                    effect=PolicyEffect.PREPARE,
+                )
+            return decision
         if tool_name in {"propose_write", "propose_delete", "propose_onboarding_commit"}:
             return PolicyDecision(tool_name=tool_name, risk=RiskClass.HIGH, effect=PolicyEffect.PREPARE)
         raise PolicyDeniedError(f"herramienta desconocida: {tool_name}")
@@ -382,6 +428,8 @@ class ToolGateway:
             return stored.fact_id
         if decision.tool_name in _TASK_READ or decision.tool_name in _TASK_WRITE:
             return self._run_task(payload)
+        if isinstance(payload, CreateInboxNotePayload) and decision.effect is PolicyEffect.PREPARE:
+            return self._prepare_inbox(payload)
         if isinstance(payload, CreateInboxNotePayload):
             ensure_agent_frontmatter(self.vault, payload.source_path, payload.content)
             request = WriteRequest(
@@ -407,7 +455,8 @@ class ToolGateway:
             if isinstance(payload, ListTasksPayload):
                 return _task_lines(self.tasks.list_tasks(payload.scope))
             if isinstance(payload, CompleteTaskPayload):
-                finished = self.tasks.complete_task(payload.task_id)
+                _number, task = resolve_task_ref(self.tasks.list_tasks(), payload.task_id)
+                finished = self.tasks.complete_task(task.id)
                 return f"done {finished.id}"
             if isinstance(payload, ScheduleReminderPayload):
                 channel, chat = _delivery_target(payload)
@@ -424,7 +473,11 @@ class ToolGateway:
             if isinstance(payload, ListRemindersPayload):
                 return _reminder_lines(self.tasks.list_reminders(payload.scope))
             if isinstance(payload, CancelReminderPayload):
-                cancelled = self.tasks.cancel_reminder(payload.reminder_id)
+                _number, reminder = resolve_reminder_ref(
+                    self.tasks.list_reminders(),
+                    payload.reminder_id,
+                )
+                cancelled = self.tasks.cancel_reminder(reminder.id)
                 return f"cancelled {cancelled.id}"
         except AgentError as exc:
             raise PolicyDeniedError(str(exc)) from exc
@@ -452,6 +505,23 @@ class ToolGateway:
             payload.task_id,
             bundle,
             payload.summary,
+        )
+        return f"PREPARED {card.command_id}"
+
+    def _prepare_inbox(self, payload: CreateInboxNotePayload) -> str:
+        from obsidian_okf_assistant.agent.tools import turn_task_id
+
+        task_id = turn_task_id()
+        if task_id is None or task_id.strip() == "":
+            raise PolicyDeniedError("falta la tarea del turno")
+        card = self.approvals.prepare_write(
+            task_id,
+            WriteRequest(
+                source_path=payload.source_path,
+                content=payload.content,
+                expected_sha256=None,
+            ),
+            "nota nueva en la bandeja",
         )
         return f"PREPARED {card.command_id}"
 

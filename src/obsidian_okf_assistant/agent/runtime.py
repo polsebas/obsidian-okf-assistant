@@ -31,7 +31,7 @@ from obsidian_okf_assistant.agent.onboarding import (
     OnboardingStatus,
     render_onboarding_block,
 )
-from obsidian_okf_assistant.agent.policy import PolicyEngine, ToolGateway
+from obsidian_okf_assistant.agent.policy import PolicyEngine, ToolGateway, load_inbox_mode
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
 from obsidian_okf_assistant.agent.tasks_reminders import TaskReminderService
@@ -49,16 +49,16 @@ from obsidian_okf_assistant.memory.models import MemoryQuery, SyncReport
 from obsidian_okf_assistant.vault.repository import VaultRepository
 
 _CONSTITUTION = (
-    "Sos el asistente personal del vault Obsidian. "
-    "No inventás hechos. No escribís el vault sin la herramienta que corresponde. "
-    "No aprobás tus propias tarjetas. No corrés git dentro del vault.\n"
+    "Sos el asistente personal del espacio de notas. "
+    "No inventás hechos. No escribís un archivo sin la herramienta que corresponde. "
+    "No aprobás tus propias tarjetas. No corrés git dentro de la carpeta de notas.\n"
 )
 _TOOL_RULES = (
     "Herramientas: read_note, search_memory, expand_evidence, audit_unlinked, "
     "load_skill, load_skill_resource, record_semantic_fact, create_inbox_note, "
     "propose_write, propose_delete, save_onboarding_progress, propose_onboarding_commit, "
     "add_task, list_tasks, complete_task, schedule_reminder, list_reminders, cancel_reminder. "
-    "add_task guarda un pendiente por scope y no escribe el vault. "
+    "add_task guarda un pendiente por ámbito y no escribe archivos. "
     "schedule_reminder solo si la persona pidió un aviso, usando el canal del bloque dinámico. "
     "No ofrezcas recordatorios por tu cuenta. "
     "Para crear una nota nueva rápida en Inbox/: "
@@ -97,6 +97,7 @@ class AssistantRuntime:
         clock: Callable[[], datetime] | None = None,
         clock_fn: Callable[[], datetime] | None = None,
         timezone_name: str | None = None,
+        inbox_mode: str | None = None,
     ) -> None:
         self.vault = vault
         self.memory = memory
@@ -106,7 +107,12 @@ class AssistantRuntime:
         self.session_id = session_id
         self._clock = clock_fn or clock or (lambda: datetime.now(UTC))
         self.timezone_name = resolve_timezone_name(timezone_name)
-        self.policy = PolicyEngine(store, vault)
+        mode = (
+            inbox_mode
+            if inbox_mode is not None
+            else load_inbox_mode(vault.assistant_data_dir)
+        )
+        self.policy = PolicyEngine(store, vault, inbox_mode=mode)
         self.onboarding = OnboardingService(store)
         self.tasks = TaskReminderService(
             store,

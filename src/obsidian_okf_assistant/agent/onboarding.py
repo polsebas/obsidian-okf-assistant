@@ -529,7 +529,7 @@ def _fill(draft: OnboardingDraft, block: OnboardingBlockId) -> OnboardingDraft:
     if block is OnboardingBlockId.ROUTINES:
         return draft.model_copy(update={"routines": RoutineProfile(cadence="TBD")})
     if block is OnboardingBlockId.STYLE:
-        return draft.model_copy(update={"style": StyleProfile(tone="TBD")})
+        return draft.model_copy(update={"style": StyleProfile(tone="directo")})
     return draft.model_copy(
         update={"governance": GovernanceProfile(approval="human", secrets_policy=_SECRETS_POLICY)}
     )
@@ -601,7 +601,7 @@ def _assistant_doc(draft: OnboardingDraft) -> dict[str, object]:
         "proactivity_level": ProactivityLevel.REACTIVE.value
         if style is None
         else style.proactivity_level.value,
-        "tone": "TBD" if style is None else style.tone,
+        "tone": "directo" if style is None else style.tone,
         "verbosity": "media" if style is None else style.verbosity,
         "version": "1.0",
     }

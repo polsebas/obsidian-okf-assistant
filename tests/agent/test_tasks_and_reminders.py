@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -161,6 +161,69 @@ def test_three_delivery_failures_mark_the_reminder_failed(tmp_path: Path) -> Non
         assert store.claim_due_reminders(moments["now"]) == ()
     finally:
         store.close()
+
+
+def test_gateway_resolves_human_refs_and_internal_ids(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    assistant = tmp_path / ".assistant"
+    repository = VaultRepository(vault, assistant)
+    memory = MemoryEngine.open(assistant / "memory.sqlite3", repository)
+    store = SQLiteRuntimeStore(assistant / "runtime.sqlite3")
+    moments = {"now": datetime(2026, 12, 14, 12, 0, tzinfo=UTC)}
+    runtime = AssistantRuntime(
+        vault=repository,
+        memory=memory,
+        store=store,
+        skills=SkillsLoader(SKILLS),
+        model=ScriptedModel(script=[]),
+        clock_fn=lambda: moments["now"],
+        timezone_name="UTC",
+    )
+    try:
+        titles = ("alfa", "beta", "gamma")
+        created: list[str] = []
+        for title in titles:
+            text = runtime.gateway.invoke("add_task", {"title": title, "scope": "casa"})
+            created.append(text.split()[1])
+            moments["now"] += timedelta(seconds=1)
+        assert runtime.gateway.invoke("complete_task", {"task_id": "1"}) == f"done {created[0]}"
+        assert runtime.gateway.invoke("complete_task", {"task_id": "#1"}) == f"done {created[1]}"
+        assert runtime.gateway.invoke("complete_task", {"task_id": created[2]}) == f"done {created[2]}"
+        assert [item.status for item in runtime.tasks.list_tasks()] == [UserTaskStatus.DONE] * 3
+
+        reminder_ids: list[str] = []
+        for index, message in enumerate(("uno", "dos", "tres", "cuatro"), start=18):
+            text = runtime.gateway.invoke(
+                "schedule_reminder",
+                {
+                    "message": message,
+                    "due_at": f"2026-12-14T{index}:00:00Z",
+                    "scope": "casa",
+                    "target_channel": "telegram",
+                    "target_chat_id": "7",
+                },
+            )
+            reminder_ids.append(text.split()[1])
+        assert (
+            runtime.gateway.invoke("cancel_reminder", {"reminder_id": "1"})
+            == f"cancelled {reminder_ids[0]}"
+        )
+        assert (
+            runtime.gateway.invoke("cancel_reminder", {"reminder_id": "R1"})
+            == f"cancelled {reminder_ids[1]}"
+        )
+        assert (
+            runtime.gateway.invoke("cancel_reminder", {"reminder_id": "r1"})
+            == f"cancelled {reminder_ids[2]}"
+        )
+        assert (
+            runtime.gateway.invoke("cancel_reminder", {"reminder_id": reminder_ids[3]})
+            == f"cancelled {reminder_ids[3]}"
+        )
+    finally:
+        runtime.memory.close()
+        runtime.store.close()
 
 
 def test_tools_hit_the_ledger_and_the_clock_stays_out_of_the_static_prefix(tmp_path: Path) -> None:

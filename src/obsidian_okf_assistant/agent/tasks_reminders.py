@@ -105,7 +105,8 @@ class TaskReminderService:
     def complete_task(self, task_id: str) -> UserTaskRecord:
         if task_id.strip() == "":
             raise AgentError("falta el id de la tarea")
-        return self.store.complete_user_task(task_id, self._now())
+        _number, found = resolve_task_ref(self.list_tasks(), task_id)
+        return self.store.complete_user_task(found.id, self._now())
 
     def schedule_reminder(
         self,
@@ -145,7 +146,8 @@ class TaskReminderService:
     def cancel_reminder(self, reminder_id: str) -> ReminderRecord:
         if reminder_id.strip() == "":
             raise AgentError("falta el id del recordatorio")
-        return self.store.cancel_reminder(reminder_id)
+        _number, found = resolve_reminder_ref(self.list_reminders(), reminder_id)
+        return self.store.cancel_reminder(found.id)
 
     def _now(self) -> datetime:
         moment = self._clock()
