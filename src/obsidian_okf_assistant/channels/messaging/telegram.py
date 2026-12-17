@@ -50,6 +50,7 @@ from obsidian_okf_assistant.channels.messaging.voice import (
     VoiceTranscriber,
     VoiceTranscriptionError,
     VoiceUnavailableError,
+    sanitize_transcript,
     transcribe_temp_audio,
     validate_voice_limits,
 )
@@ -474,6 +475,7 @@ class TelegramBridge:
         if user_id is None or chat_id is None or not self._allowed(user_id):
             self._warn_ignored(user_id, "message")
             return
+        self._remember_chat(chat_id)
         voice = _mapping(message.get("voice"))
         if voice is not None:
             self._info("recibido user_id=%s chat_id=%s kind=%s", user_id, chat_id, "voice")
@@ -545,6 +547,11 @@ class TelegramBridge:
         if text.strip() == "":
             self._send(chat_id, _VOICE_EMPTY)
             return
+        cleaned = sanitize_transcript(text)
+        if cleaned is None:
+            self._send(chat_id, "No llegué a entender el audio (salió ruido o vacío). ¿Me lo repetís?")
+            return
+        text = cleaned
         self._info(
             "transcripcion lista user_id=%s chat_id=%s texto=%s",
             user_id,
@@ -556,7 +563,7 @@ class TelegramBridge:
     def dispatch_due_reminders(self) -> int:
         """Manda cada aviso vencido una sola vez. Un fallo de red suma un intento."""
         now = self.runtime._clock()
-        due = self.runtime.store.claim_due_reminders(
+        due = self.runtime.tasks.claim_due_reminders(
             now,
             target_channel="telegram",
             max_catchup_hours=24,
@@ -565,21 +572,21 @@ class TelegramBridge:
         for reminder in due:
             chat_id = _chat_target(reminder.target_chat_id)
             if chat_id is None:
-                self.runtime.store.record_reminder_delivery_failure(reminder.id)
+                self.runtime.tasks.record_reminder_delivery_failure(reminder.id)
                 continue
             try:
                 self._send(chat_id, _reminder_notice(reminder, now))
             except TelegramBridgeError as exc:
                 _LOG.warning("telegram reminder: %s", self._redact(str(exc)))
                 if exc.transient:
-                    self.runtime.store.record_reminder_delivery_failure(reminder.id)
+                    self.runtime.tasks.record_reminder_delivery_failure(reminder.id)
                 continue
             self._info(
                 "recordatorio despachado reminder_id=%s chat_id=%s",
                 reminder.id,
                 chat_id,
             )
-            self.runtime.store.mark_reminder_fired(reminder.id, now)
+            self.runtime.tasks.mark_reminder_fired(reminder.id, now)
             self.runtime.memory.record_tool_event(
                 namespace="session",
                 event_type=OperationalEventType.TOOL_SUCCEEDED,
@@ -662,6 +669,8 @@ class TelegramBridge:
             self._warn_ignored(user_id, "callback_query")
             return
         chat_for_log = _callback_chat(query)
+        if chat_for_log is not None:
+            self._remember_chat(chat_for_log)
         self._info(
             "recibido user_id=%s chat_id=%s kind=%s",
             user_id,
@@ -745,6 +754,11 @@ class TelegramBridge:
 
     def _allowed(self, user_id: int) -> bool:
         return user_id in self.settings.allowed_user_ids
+
+    def _remember_chat(self, chat_id: int) -> None:
+        record = getattr(self.runtime, "record_channel_chat_id", None)
+        if callable(record):
+            record("telegram", str(chat_id))
 
     def _warn_ignored(self, user_id: int | None, kind: str) -> None:
         shown = str(user_id) if user_id is not None else "desconocido"

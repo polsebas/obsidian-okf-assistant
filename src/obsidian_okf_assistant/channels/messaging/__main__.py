@@ -82,6 +82,7 @@ def run_loop(
     stop: threading.Event | None = None,
     install_signals: bool = False,
     success_interval: float | None = None,
+    vault_resync_interval: int = 300,
 ) -> None:
     """Reintenta 5xx, timeout y errores de red. El resto espera el intervalo."""
     pause = sleep or time.sleep
@@ -93,6 +94,7 @@ def run_loop(
     while not halted.is_set():
         try:
             bridge.poll_once()
+            _maybe_sync(bridge, vault_resync_interval)
         except _POLL_ERRORS as exc:
             _LOG.warning("poll falló: %s", _redact(str(exc), (token,)))
             if not _transient(exc) or once:
@@ -118,6 +120,7 @@ def run_coordinated(
     stop: threading.Event | None = None,
     install_signals: bool = False,
     lock: threading.Lock | None = None,
+    vault_resync_interval: int = 300,
 ) -> None:
     """Una pasada por puente, en el mismo hilo, con el runtime bajo un candado.
 
@@ -138,6 +141,7 @@ def run_coordinated(
             outcome = _locked_poll(slot.bridge, gate, secrets)
             if outcome == "ok":
                 delays[index] = 2.0
+                _maybe_sync(slot.bridge, vault_resync_interval)
                 continue
             if once:
                 continue
@@ -149,6 +153,13 @@ def run_coordinated(
         if once or halted.is_set():
             return
         pause(pause_after)
+
+
+def _maybe_sync(bridge: object, interval: int) -> None:
+    runtime = getattr(bridge, "runtime", None)
+    sync = getattr(runtime, "maybe_sync_vault", None)
+    if callable(sync):
+        sync(interval_seconds=interval)
 
 
 def main(
@@ -240,6 +251,7 @@ def _run_github(
             interval=float(settings.poll_interval_seconds),
             token=settings.token,
             install_signals=True,
+            vault_resync_interval=cli.vault_resync_interval_seconds,
         )
     finally:
         _shutdown(runtime, store, bridge)
@@ -277,6 +289,7 @@ def _run_telegram(
             success_interval=0.0,
             token=settings.bot_token,
             install_signals=True,
+            vault_resync_interval=cli.vault_resync_interval_seconds,
         )  # poll_once también despacha recordatorios vencidos
     finally:
         _shutdown(runtime, store, bridge)
@@ -324,6 +337,7 @@ def _run_all(
             once=once,
             pause_after=float(github_settings.poll_interval_seconds),
             install_signals=True,
+            vault_resync_interval=cli.vault_resync_interval_seconds,
         )
     finally:
         _shutdown(runtime, store, github, telegram)

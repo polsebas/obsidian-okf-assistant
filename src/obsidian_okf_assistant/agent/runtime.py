@@ -50,7 +50,11 @@ from obsidian_okf_assistant.agent.onboarding import (
 from obsidian_okf_assistant.agent.policy import PolicyEngine, ToolGateway, load_inbox_mode
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
-from obsidian_okf_assistant.agent.tasks_reminders import TaskReminderService
+from obsidian_okf_assistant.agent.tasks_reminders import (
+    TaskReminderService,
+    is_cancel_expression,
+    parse_time_expression,
+)
 from obsidian_okf_assistant.agent.tools import (
     build_agent_tools,
     finish_tool_observations,
@@ -60,6 +64,7 @@ from obsidian_okf_assistant.agent.tools import (
     start_turn_channel,
     start_turn_task,
 )
+from obsidian_okf_assistant.agent.vault_ops_store import VaultOpsStore
 from obsidian_okf_assistant.memory.engine import MemoryEngine
 from obsidian_okf_assistant.memory.errors import MemoryPersistenceError
 from obsidian_okf_assistant.memory.models import MemoryQuery, SyncReport
@@ -131,11 +136,18 @@ class AssistantRuntime:
             else load_inbox_mode(vault.assistant_data_dir)
         )
         self.policy = PolicyEngine(store, vault, inbox_mode=mode)
+        self.vault_ops = VaultOpsStore(
+            vault.vault_root,
+            self.timezone_name,
+            clock_fn=self._clock,
+        )
         self.tasks = TaskReminderService(
             store,
             clock_fn=self._clock,
             default_timezone=self.timezone_name,
+            vault_ops=self.vault_ops,
         )
+        self.tasks.migrate_legacy_sqlite_if_needed()
         self.approvals = ApprovalService(
             policy=self.policy,
             store=store,
@@ -190,6 +202,19 @@ class AssistantRuntime:
         if request.origin is TurnOrigin.USER:
             self._open_interview_if_ready(moment)
         streak = self.store.record_turn(request.task_id, request.origin, moment)
+        pending_reply = self._answer_pending_reminder(request)
+        if pending_reply is not None:
+            dynamic = self.build_dynamic_block(request)
+            self._remember(moment, f"{dynamic}\n\n[TURNO]\n{request.text}", pending_reply)
+            return TurnResult(
+                task_id=request.task_id,
+                origin=request.origin,
+                text=request.text,
+                autonomous_streak=streak,
+                reply=pending_reply,
+                static_prefix=self._static_prefix,
+                dynamic_block=dynamic,
+            )
         interview = self.store.get_onboarding_state()
         dynamic = self.build_dynamic_block(request)
         if (
@@ -456,6 +481,63 @@ class AssistantRuntime:
 
     def sync_vault(self) -> SyncReport:
         return self.memory.sync_vault()
+
+    def maybe_sync_vault(self, interval_seconds: int = 300, force: bool = False) -> bool:
+        return self.vault_ops.maybe_sync_vault(
+            self.memory.sync_vault,
+            now=self._clock(),
+            interval_seconds=interval_seconds,
+            force=force,
+        )
+
+    def record_channel_chat_id(self, channel: str, chat_id: str) -> None:
+        cleaned = chat_id.strip()
+        if channel.strip() == "" or cleaned == "":
+            return
+        self.store.upsert_channel_chat(channel.strip(), cleaned, self._clock())
+
+    def _answer_pending_reminder(self, request: TurnRequest) -> str | None:
+        if request.origin is not TurnOrigin.USER:
+            return None
+        state = self.store.get_onboarding_state()
+        if state.status in {
+            OnboardingStatus.INTERVIEW_IN_PROGRESS,
+            OnboardingStatus.AWAITING_CONFIRMATION,
+        }:
+            return None
+        chat = request.target_chat_id or ""
+        pending = self.store.get_active_pending_reminder("user", chat, self._clock())
+        if pending is None:
+            return None
+        if is_cancel_expression(request.text):
+            self.store.clear_pending_reminder("user", chat)
+            return "Listo, no te aviso."
+        parsed = parse_time_expression(request.text)
+        if parsed is None:
+            return None
+        hour, minute = parsed
+        zone = ZoneInfo(self.timezone_name)
+        day = datetime.fromisoformat(pending["target_date"])
+        local = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone)
+        now = self._clock()
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=UTC)
+        if local <= now.astimezone(zone):
+            return "Esa hora ya pasó. ¿A qué hora te aviso?"
+        self.tasks.schedule_reminder(
+            pending["message"],
+            local.strftime("%Y-%m-%dT%H:%M:%S"),
+            target_channel=pending["target_channel"],
+            target_chat_id=pending["target_chat_id"],
+            scope=pending["scope"],
+            timezone=self.timezone_name,
+            actor="user",
+        )
+        self.store.clear_pending_reminder("user", chat)
+        return (
+            f"Listo, te aviso el {pending['target_date']} "
+            f"a las {hour:02d}:{minute:02d}: {pending['message']}."
+        )
 
     def _run_with_model_chain(self, user_message: str) -> str:
         ids = unique_model_ids(

@@ -17,6 +17,7 @@ from obsidian_okf_assistant.agent.onboarding import OnboardingCommitBundle
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
 from obsidian_okf_assistant.agent.tasks_reminders import (
+    DateOnlyReminder,
     ReminderRecord,
     TaskReminderService,
     UserTaskRecord,
@@ -439,6 +440,8 @@ class ToolGateway:
                     timezone=payload.timezone,
                     actor=payload.actor,
                 )
+                if isinstance(scheduled, DateOnlyReminder):
+                    return f"needs_time {scheduled.target_date} {scheduled.question}"
                 return f"scheduled {scheduled.id} {scheduled.due_at}"
             if isinstance(payload, ListRemindersPayload):
                 return _reminder_lines(self.tasks.list_reminders(payload.scope))

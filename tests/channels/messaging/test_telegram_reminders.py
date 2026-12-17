@@ -214,6 +214,144 @@ def test_transient_send_failure_retries_three_times_without_leaking_the_token(
         _close(runtime, store, bridge, client)
 
 
+def test_garbage_audio_does_not_call_the_runtime_and_dispatch_projects(
+    tmp_path: Path,
+) -> None:
+    clock = {"now": START}
+    runtime, model = _runtime(tmp_path, clock=lambda: clock["now"])
+    runtime.tasks.schedule_reminder(
+        "llamar",
+        "2026-12-14T16:00:00Z",
+        target_channel="telegram",
+        target_chat_id="42",
+    )
+    clock["now"] = START + timedelta(hours=2)
+    store = SQLiteInboxStore(tmp_path / ".assistant" / "messaging.sqlite3")
+
+    class Heard:
+        def transcribe(self, audio_path: Path, *, language: str | None = None) -> str:
+            del audio_path, language
+            return "Subtítulos por la comunidad de Amara.org"
+
+    api = _FileApi([_voice(1, 42)])
+    client = httpx.Client(transport=httpx.MockTransport(api.handler), base_url="https://api.telegram.org")
+    bridge = TelegramBridge(
+        _settings(tmp_path),  # type: ignore[arg-type]
+        runtime,
+        store,
+        client=client,
+        transcriber=Heard(),
+    )
+    try:
+        assert bridge.poll_once() == 1
+        assert model.requests == []
+        assert any("repetís" in str(item.get("text", "")) for item in api.sent)
+        note = tmp_path / "vault" / "_meta" / "recordatorios.md"
+        assert note.is_file()
+        assert "llamar" in note.read_text(encoding="utf-8")
+    finally:
+        _close(runtime, store, bridge, client)
+
+
+def test_manual_note_shows_in_tasks_and_dispatches_to_the_last_chat(tmp_path: Path) -> None:
+    clock = {"now": START}
+    runtime, model = _runtime(tmp_path, clock=lambda: clock["now"])
+    meta = tmp_path / "vault" / "_meta"
+    meta.mkdir()
+    (meta / "tareas.md").write_text(
+        "---\ntype: index\ntitle: Tareas\n---\n\n## personal\n- [ ] Comprar pan\n\n## Historial\n",
+        encoding="utf-8",
+    )
+    (meta / "recordatorios.md").write_text(
+        "---\ntype: index\ntitle: Recordatorios\n---\n\n"
+        "## Programados\n- [ ] 2026-12-14 11:00 — llamar\n\n## Historial\n",
+        encoding="utf-8",
+    )
+    store = SQLiteInboxStore(tmp_path / ".assistant" / "messaging.sqlite3")
+    api = Api([_text(1, 42, "/tasks")])
+    bridge, client = _bridge(tmp_path, runtime, store, api)
+    try:
+        assert bridge.poll_once() == 1
+        assert model.requests == []
+        assert any("Comprar pan" in str(item.get("text", "")) for item in api.sent)
+        assert any("llamar" in str(item.get("text", "")) for item in api.sent)
+        note = (meta / "recordatorios.md").read_text(encoding="utf-8")
+        assert "(enviado" in note
+        assert "R1" in note
+    finally:
+        _close(runtime, store, bridge, client)
+
+
+def test_manual_reminder_waits_until_a_chat_exists(
+    tmp_path: Path,
+    caplog: logging.LogCaptureFixture,
+) -> None:
+    runtime, _model = _runtime(tmp_path)
+    meta = tmp_path / "vault" / "_meta"
+    meta.mkdir()
+    (meta / "recordatorios.md").write_text(
+        "---\ntype: index\ntitle: Recordatorios\n---\n\n"
+        "## Programados\n- [ ] 2026-12-14 11:00 — esperar\n\n## Historial\n",
+        encoding="utf-8",
+    )
+    store = SQLiteInboxStore(tmp_path / ".assistant" / "messaging.sqlite3")
+    api = Api([])
+    bridge, client = _bridge(tmp_path, runtime, store, api)
+    try:
+        with caplog.at_level(logging.WARNING):
+            assert bridge.poll_once() == 0
+        assert api.sent == []
+        assert "sin chat autorizado" in caplog.text
+        note = (meta / "recordatorios.md").read_text(encoding="utf-8")
+        assert "esperar" in note
+        assert "(enviado" not in note
+        assert "- [ ]" in note
+    finally:
+        _close(runtime, store, bridge, client)
+
+
+def test_resync_runs_only_after_the_interval_when_dirty(tmp_path: Path) -> None:
+    clock = {"now": START}
+    runtime, _model = _runtime(tmp_path, clock=lambda: clock["now"])
+    try:
+        runtime.tasks.add_task("una", "personal")
+        assert runtime.maybe_sync_vault(interval_seconds=300) is True
+        runtime.tasks.add_task("dos", "personal")
+        assert runtime.maybe_sync_vault(interval_seconds=300) is False
+        clock["now"] = START + timedelta(seconds=300)
+        assert runtime.maybe_sync_vault(interval_seconds=300) is True
+        assert runtime.maybe_sync_vault(interval_seconds=300) is False
+    finally:
+        runtime.memory.close()
+        runtime.store.close()
+
+
+def test_runner_tick_resyncs_only_when_dirty_and_due(tmp_path: Path) -> None:
+    from obsidian_okf_assistant.channels.messaging.__main__ import run_loop
+
+    class Runtime:
+        def __init__(self) -> None:
+            self.seen: list[int] = []
+
+        def maybe_sync_vault(self, interval_seconds: int = 300) -> bool:
+            self.seen.append(interval_seconds)
+            return False
+
+    class Bridge:
+        def __init__(self) -> None:
+            self.runtime = Runtime()
+            self.polls = 0
+
+        def poll_once(self) -> int:
+            self.polls += 1
+            return 0
+
+    bridge = Bridge()
+    run_loop(bridge, once=True, interval=0.0, token="t", vault_resync_interval=300)  # type: ignore[arg-type]
+    assert bridge.polls == 1
+    assert bridge.runtime.seen == [300]
+
+
 def _runtime(
     tmp_path: Path,
     model: ScriptedModel | None = None,
@@ -266,6 +404,27 @@ def _bridge(
         transcriber=None,
     )
     return bridge, client
+
+
+class _FileApi(Api):
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/getFile"):
+            return httpx.Response(200, json={"ok": True, "result": {"file_path": "voice/a.oga"}})
+        if "/file/bot" in request.url.path:
+            return httpx.Response(200, content=b"ogg")
+        return super().handler(request)
+
+
+def _voice(update_id: int, user_id: int) -> dict[str, object]:
+    return {
+        "update_id": update_id,
+        "message": {
+            "message_id": update_id,
+            "from": {"id": user_id},
+            "chat": {"id": user_id},
+            "voice": {"file_id": "voice-1", "duration": 2, "file_size": 10},
+        },
+    }
 
 
 def _text(update_id: int, user_id: int, text: str) -> dict[str, object]:

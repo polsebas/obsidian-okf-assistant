@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
 import tempfile
 from pathlib import Path
 from typing import Any, Protocol
+
+_LOG = logging.getLogger(__name__)
+_DECODE_ERRORS = (OSError, RuntimeError, TypeError, ValueError)
 
 
 def voice_backend_label() -> str:
@@ -36,6 +40,61 @@ class VoiceTranscriber(Protocol):
 
     def transcribe(self, audio_path: Path, *, language: str | None = None) -> str:
         """Devuelve el texto. Vacío si no hubo palabras."""
+
+
+_HALLUCINATIONS = (
+    "subtitulos por la comunidad de amara org",
+    "subtitulos realizados por la comunidad de amara org",
+    "amara org",
+    "gracias por ver el video",
+    "suscribete al canal",
+    "thank you for watching",
+    "thanks for watching",
+    "subtitles by",
+    "mbc 뉴스",
+)
+
+
+def sanitize_transcript(text: str) -> str | None:
+    """Descarta ruido y alucinaciones. Si sirve, devuelve el texto limpio."""
+    cleaned = " ".join(text.split()).strip()
+    if sum(character.isalnum() for character in cleaned) < 2:
+        return None
+    folded = _fold_transcript(cleaned)
+    soft = " ".join(
+        "".join(char if char.isalnum() or char.isspace() else " " for char in cleaned).casefold().split()
+    )
+    if any(phrase in folded or phrase in soft for phrase in _HALLUCINATIONS):
+        return None
+    if _is_loop(folded):
+        return None
+    return cleaned
+
+
+def _fold_transcript(text: str) -> str:
+    import unicodedata
+
+    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    cleaned = "".join(character if character.isalnum() or character.isspace() else " " for character in ascii_text)
+    return " ".join(cleaned.casefold().split())
+
+
+def _is_loop(folded: str) -> bool:
+    words = folded.split()
+    if len(words) < 4:
+        return False
+    for size in (1, 2, 3):
+        if len(words) < size * 4:
+            continue
+        phrase = words[:size]
+        repeats = 1
+        index = size
+        while index + size <= len(words) and words[index : index + size] == phrase:
+            repeats += 1
+            index += size
+        if repeats >= 4 and index >= int(len(words) * 0.8):
+            return True
+    return False
 
 
 def validate_voice_limits(
@@ -72,8 +131,20 @@ class FasterWhisperTranscriber:
         if model is None:
             model = self._load()
             self._model = model
+        _compat_av_open()
         segments: Any
-        segments, _info = model.transcribe(str(audio_path), language=language)
+        try:
+            segments, _info = model.transcribe(
+                str(audio_path),
+                language=language,
+                vad_filter=True,
+                condition_on_previous_text=False,
+            )
+        except _DECODE_ERRORS as exc:
+            _LOG.warning("transcripcion falló: %s", type(exc).__name__)
+            raise VoiceTranscriptionError(
+                "No pude transcribir ese audio. Probá de nuevo o seguí por texto."
+            ) from exc
         parts: list[str] = []
         for segment in segments:
             text = getattr(segment, "text", "")
@@ -91,6 +162,25 @@ class FasterWhisperTranscriber:
             device=self.device,
             compute_type=self.compute_type,
         )
+
+
+def _compat_av_open() -> None:
+    """PyAV 19 ya no acepta ``metadata_errors``, y faster-whisper 1.2 todavía lo manda."""
+    try:
+        import av
+    except ImportError:
+        return
+    current: Any = av.open
+    if getattr(current, "_okf_compat", False):
+        return
+
+    def open_compat(*args: object, **kwargs: object) -> object:
+        kwargs.pop("metadata_errors", None)
+        kwargs.pop("metadata_encoding", None)
+        return current(*args, **kwargs)
+
+    open_compat._okf_compat = True  # type: ignore[attr-defined]
+    av.open = open_compat  # type: ignore[assignment]
 
 
 def transcribe_temp_audio(

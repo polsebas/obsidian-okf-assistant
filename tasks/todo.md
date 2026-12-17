@@ -970,7 +970,7 @@ uv run pytest tests/agent/test_tasks_and_reminders.py tests/channels/messaging/t
 
 ## TR2-T1 — Vault-First y resync
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de TR-T3.
 
@@ -989,12 +989,12 @@ Archivos:
 Verificación:
 
 ```bash
-uv run pytest tests/agent/test_vault_projection.py
+uv run pytest tests/agent/test_vault_ops_store.py
 ```
 
 ## TR2-T2 — Día sin hora y skill
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de TR2-T1.
 
@@ -1021,7 +1021,7 @@ uv run pytest tests/agent/test_tasks_and_reminders.py
 
 ## TR2-T3 — Voz, Telegram y tick
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de TR2-T2.
 

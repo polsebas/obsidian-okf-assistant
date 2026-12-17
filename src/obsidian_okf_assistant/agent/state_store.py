@@ -100,6 +100,30 @@ CREATE TABLE IF NOT EXISTS reminders (
 );
 CREATE INDEX IF NOT EXISTS reminders_due
     ON reminders (target_channel, status, due_at);
+CREATE TABLE IF NOT EXISTS pending_reminders (
+    actor TEXT NOT NULL,
+    target_chat_id TEXT NOT NULL,
+    target_channel TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    message TEXT NOT NULL,
+    target_date TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (actor, target_chat_id)
+);
+CREATE TABLE IF NOT EXISTS reminder_delivery_meta (
+    reminder_ref TEXT PRIMARY KEY,
+    target_channel TEXT NOT NULL,
+    target_chat_id TEXT NOT NULL,
+    attempts INTEGER NOT NULL,
+    last_error TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS channel_routing (
+    channel TEXT PRIMARY KEY,
+    last_chat_id TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -716,6 +740,193 @@ class SQLiteRuntimeStore:
             return reminder_from_row(self._reminder_row(reminder_id))
 
         return self._persist(write)
+
+    def upsert_pending_reminder(
+        self,
+        *,
+        actor: str,
+        target_chat_id: str,
+        target_channel: str,
+        scope: str,
+        message: str,
+        target_date: str,
+        created_at: datetime,
+        expires_at: datetime,
+    ) -> None:
+        def write() -> None:
+            self._conn.execute(
+                """
+                INSERT INTO pending_reminders (
+                    actor, target_chat_id, target_channel, scope, message,
+                    target_date, created_at, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(actor, target_chat_id) DO UPDATE SET
+                    target_channel = excluded.target_channel,
+                    scope = excluded.scope,
+                    message = excluded.message,
+                    target_date = excluded.target_date,
+                    created_at = excluded.created_at,
+                    expires_at = excluded.expires_at
+                """,
+                (
+                    actor,
+                    target_chat_id,
+                    target_channel,
+                    scope,
+                    message,
+                    target_date,
+                    _stamp(created_at),
+                    _stamp(expires_at),
+                ),
+            )
+
+        self._persist(write)
+
+    def get_active_pending_reminder(
+        self,
+        actor: str,
+        target_chat_id: str,
+        now_utc: datetime,
+    ) -> dict[str, str] | None:
+        row = self._conn.execute(
+            """
+            SELECT actor, target_chat_id, target_channel, scope, message,
+                   target_date, created_at, expires_at
+            FROM pending_reminders
+            WHERE actor = ? AND target_chat_id = ?
+            """,
+            (actor, target_chat_id),
+        ).fetchone()
+        if row is None:
+            return None
+        expires = datetime.fromisoformat(str(row[7]))
+        moment = now_utc if now_utc.tzinfo is not None else now_utc.replace(tzinfo=UTC)
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=UTC)
+        if expires <= moment.astimezone(UTC):
+            return None
+        return {
+            "actor": str(row[0]),
+            "target_chat_id": str(row[1]),
+            "target_channel": str(row[2]),
+            "scope": str(row[3]),
+            "message": str(row[4]),
+            "target_date": str(row[5]),
+            "created_at": str(row[6]),
+            "expires_at": str(row[7]),
+        }
+
+    def get_delivery(self, reminder_ref: str) -> tuple[str, str, int] | None:
+        row = self._conn.execute(
+            """
+            SELECT target_channel, target_chat_id, attempts
+            FROM reminder_delivery_meta WHERE reminder_ref = ?
+            """,
+            (reminder_ref,),
+        ).fetchone()
+        if row is None:
+            return None
+        return (str(row[0]), str(row[1]), int(str(row[2])))
+
+    def upsert_delivery(
+        self,
+        reminder_ref: str,
+        target_channel: str,
+        target_chat_id: str,
+        attempts: int,
+        updated_at: datetime,
+        last_error: str = "",
+    ) -> None:
+        def write() -> None:
+            self._conn.execute(
+                """
+                INSERT INTO reminder_delivery_meta (
+                    reminder_ref, target_channel, target_chat_id, attempts, last_error, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(reminder_ref) DO UPDATE SET
+                    target_channel = excluded.target_channel,
+                    target_chat_id = excluded.target_chat_id,
+                    attempts = excluded.attempts,
+                    last_error = excluded.last_error,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    reminder_ref,
+                    target_channel,
+                    target_chat_id,
+                    attempts,
+                    last_error,
+                    _stamp(updated_at),
+                ),
+            )
+
+        self._persist(write)
+
+    def bump_delivery_attempt(
+        self,
+        reminder_ref: str,
+        updated_at: datetime,
+        last_error: str = "",
+    ) -> int:
+        def write() -> int:
+            row = self._conn.execute(
+                """
+                SELECT target_channel, target_chat_id, attempts
+                FROM reminder_delivery_meta WHERE reminder_ref = ?
+                """,
+                (reminder_ref,),
+            ).fetchone()
+            channel = "" if row is None else str(row[0])
+            chat = "" if row is None else str(row[1])
+            attempts = 1 if row is None else int(str(row[2])) + 1
+            self._conn.execute(
+                """
+                INSERT INTO reminder_delivery_meta (
+                    reminder_ref, target_channel, target_chat_id, attempts, last_error, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(reminder_ref) DO UPDATE SET
+                    attempts = excluded.attempts,
+                    last_error = excluded.last_error,
+                    updated_at = excluded.updated_at
+                """,
+                (reminder_ref, channel, chat, attempts, last_error, _stamp(updated_at)),
+            )
+            return attempts
+
+        return self._persist(write)
+
+    def upsert_channel_chat(self, channel: str, chat_id: str, updated_at: datetime) -> None:
+        def write() -> None:
+            self._conn.execute(
+                """
+                INSERT INTO channel_routing (channel, last_chat_id, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(channel) DO UPDATE SET
+                    last_chat_id = excluded.last_chat_id,
+                    updated_at = excluded.updated_at
+                """,
+                (channel, chat_id, _stamp(updated_at)),
+            )
+
+        self._persist(write)
+
+    def last_channel_chat(self, channel: str) -> str | None:
+        row = self._conn.execute(
+            "SELECT last_chat_id FROM channel_routing WHERE channel = ?",
+            (channel,),
+        ).fetchone()
+        if row is None or str(row[0]).strip() == "":
+            return None
+        return str(row[0])
+
+    def clear_pending_reminder(self, actor: str, target_chat_id: str) -> None:
+        def write() -> None:
+            self._conn.execute(
+                "DELETE FROM pending_reminders WHERE actor = ? AND target_chat_id = ?",
+                (actor, target_chat_id),
+            )
+
+        self._persist(write)
 
     def claim_due_reminders(
         self,

@@ -23,7 +23,7 @@ Respondé corto: el id, el estado y el título. Nada de plan trimestral.
 
 ## Recordatorios
 
-`schedule_reminder` solo si la persona pidió un aviso, con día y hora. Usá el `target_channel` y el `target_chat_id` del bloque `[CHANNEL: ...]` cuando esté. Si no está, no inventes un destino.
+`schedule_reminder` solo si la persona pidió un aviso. Si nombra un día ("mañana", "el jueves") y no una hora, no inventes la hora ni la dejes solo en `notes` de `add_task`. Creá la tarea con `add_task` si corresponde y llamá a `schedule_reminder` con `due_at` en `YYYY-MM-DD`. Después preguntá una sola cosa: "¿A qué hora te aviso?". Con día y hora, usá el `target_channel` y el `target_chat_id` del bloque `[CHANNEL: ...]`. Si no está, no inventes un destino.
 
 `list_reminders` y `cancel_reminder` son para ver o bajar uno que todavía no se envió.
 

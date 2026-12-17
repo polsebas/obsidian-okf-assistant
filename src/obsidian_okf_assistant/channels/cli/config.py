@@ -39,6 +39,7 @@ class CLISettings(BaseModel):
     llm_base_url: str | None = None
     llm_api_key: str | None = Field(default=None, repr=False)
     inbox_mode: str = "free"
+    vault_resync_interval_seconds: int = 300
 
     @classmethod
     def load(cls, *, cwd: Path, base: Mapping[str, str] | None = None) -> CLISettings:
@@ -73,6 +74,9 @@ class CLISettings(BaseModel):
                 inbox_mode=inbox_mode_from_values(
                     merged.get("GOVERNANCE_INBOX"),
                     merged.get("GOVERNANCE_PROFILE"),
+                ),
+                vault_resync_interval_seconds=_resync_interval(
+                    merged.get("VAULT_RESYNC_INTERVAL_SECONDS")
                 ),
             )
         except ValidationError as exc:
@@ -243,6 +247,13 @@ def _as_bool(value: str | None, *, default: bool) -> bool:
     if folded in {"0", "false", "no"}:
         return False
     raise CLIConfigError("OLLAMA_THINK inválido")
+
+
+def _resync_interval(value: str | None) -> int:
+    parsed = _as_int(value, 300, "VAULT_RESYNC_INTERVAL_SECONDS")
+    if parsed < 10:
+        raise CLIConfigError("VAULT_RESYNC_INTERVAL_SECONDS inválido")
+    return parsed
 
 
 def _as_int(value: str | None, default: int, name: str) -> int:

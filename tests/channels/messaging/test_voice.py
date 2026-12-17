@@ -25,6 +25,7 @@ from obsidian_okf_assistant.channels.messaging.voice import (
     FasterWhisperTranscriber,
     VoiceTranscriptionError,
     VoiceUnavailableError,
+    sanitize_transcript,
     transcribe_temp_audio,
     validate_voice_limits,
 )
@@ -48,6 +49,15 @@ class _Keep:
         del language
         assert audio_path.read_bytes() == b"ogg"
         return "hola"
+
+
+def test_sanitize_transcript_drops_noise_and_keeps_spanish() -> None:
+    assert sanitize_transcript("  Hola, ¿cómo va?  ") == "Hola, ¿cómo va?"
+    assert sanitize_transcript("Subtítulos por la comunidad de Amara.org") is None
+    assert sanitize_transcript("   ") is None
+    assert sanitize_transcript("a") is None
+    assert sanitize_transcript("hola hola hola hola hola") is None
+    assert sanitize_transcript("gracias por ver el video") is None
 
 
 def test_voice_limits_reject_before_any_download() -> None:
@@ -84,6 +94,45 @@ def test_missing_extra_raises_voice_unavailable(monkeypatch: pytest.MonkeyPatch)
         FasterWhisperTranscriber().transcribe(Path("nota.oga"))
 
 
+def test_av_open_drops_metadata_errors_for_pyav_19(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    from obsidian_okf_assistant.channels.messaging.voice import _compat_av_open
+
+    seen: dict[str, object] = {}
+
+    def open_(*args: object, **kwargs: object) -> str:
+        seen["kwargs"] = dict(kwargs)
+        if "metadata_errors" in kwargs:
+            raise TypeError("metadata_errors")
+        return "opened"
+
+    module = types.ModuleType("av")
+    module.open = open_  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "av", module)
+    _compat_av_open()
+    assert module.open("nota.oga", mode="r", metadata_errors="ignore") == "opened"
+    kwargs = seen["kwargs"]
+    assert isinstance(kwargs, dict)
+    assert "metadata_errors" not in kwargs
+    assert kwargs["mode"] == "r"
+
+
+def test_decode_errors_become_a_user_facing_message(tmp_path: Path) -> None:
+    audio = tmp_path / "nota.oga"
+    audio.write_bytes(b"abc")
+
+    class Broken:
+        def transcribe(self, path: str, language: str | None = None) -> tuple[list[object], None]:
+            del path, language
+            raise TypeError("metadata_errors")
+
+    engine = FasterWhisperTranscriber()
+    engine._model = Broken()
+    with pytest.raises(VoiceTranscriptionError, match="No pude transcribir"):
+        engine.transcribe(audio, language="es")
+
+
 def test_faster_whisper_is_imported_on_the_first_transcription(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -101,9 +150,16 @@ def test_faster_whisper_is_imported_on_the_first_transcription(
             assert device == "cpu"
             assert compute_type == "int8"
 
-        def transcribe(self, path: str, language: str | None = None) -> tuple[list[Segment], None]:
+        def transcribe(
+            self,
+            path: str,
+            language: str | None = None,
+            **kwargs: object,
+        ) -> tuple[list[Segment], None]:
             assert path.endswith(".oga")
             assert language == "es"
+            assert kwargs["vad_filter"] is True
+            assert kwargs["condition_on_previous_text"] is False
             return [Segment(" hola "), Segment("mundo")], None
 
     module = types.ModuleType("faster_whisper")
