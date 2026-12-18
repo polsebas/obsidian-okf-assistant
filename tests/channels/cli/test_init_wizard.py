@@ -25,6 +25,7 @@ from obsidian_okf_assistant.channels.cli.config import (
     load_optional_assistant_config,
 )
 from obsidian_okf_assistant.channels.cli.init_wizard import (
+    is_embedding_model,
     probe_github,
     probe_ollama,
     probe_telegram,
@@ -264,6 +265,29 @@ def test_proposal_skips_embedding_models(tmp_path: Path) -> None:
     assert "bge-m3" not in env
     assert "mxbai-embed" not in env
     assert "snowflake-arctic-embed" not in env
+
+
+def test_only_embedding_models_fall_back_to_qwen(tmp_path: Path) -> None:
+    console = Console(record=True, no_color=True, width=120)
+    code = _run(
+        tmp_path,
+        _answers(),
+        console=console,
+        ollama_probe_fn=lambda _host: (
+            True,
+            ("nomic-embed-text:latest", "bge-m3:latest", "intfloat/multilingual-e5-large"),
+        ),
+    )
+    assert code == 0
+    assert "ollama pull qwen3:8b" in console.export_text()
+    env = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "LLM_MODEL_PRIMARY=qwen3:8b" in env
+    assert "nomic-embed" not in env
+    assert is_embedding_model("nomic-embed-text:latest")
+    assert is_embedding_model("bge-m3")
+    assert is_embedding_model("snowflake-arctic-embed")
+    assert is_embedding_model("multilingual-e5-large")
+    assert not is_embedding_model("qwen3:8b")
 
 
 def test_preserves_comments_quotes_and_rejects_a_broken_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

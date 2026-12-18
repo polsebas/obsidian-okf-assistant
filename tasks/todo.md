@@ -1206,7 +1206,7 @@ uv run pytest tests/agent/test_vault_rename.py
 
 ## QS-T1 — Mensaje de alta y embeddings
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de la spec de quickstart.
 
@@ -1232,7 +1232,7 @@ uv run pytest tests/agent/test_onboarding_runtime.py tests/channels/cli/test_ini
 
 ## QS-T2 — assistant start
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de QS-T1.
 
@@ -1261,7 +1261,7 @@ bash -n start.sh
 
 ## QS-T3 — Documentación
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de QS-T2.
 

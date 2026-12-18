@@ -23,8 +23,21 @@ from obsidian_okf_assistant.vault.validate import ValidationEngine
 
 SCHEMA_PATH = "_meta/schema.md"
 OPEN_QUESTION = (
-    "Contame las áreas principales que querés anotar "
-    "y dos o tres ejemplos de notas de esta semana."
+    "¡Hola! Antes de empezar, armemos juntos tu espacio de trabajo en un minuto. "
+    "Podés responderme con un audio corto o por texto, sin preocuparte por el orden.\n\n"
+    "Contame brevemente cómo se reparte tu semana:\n"
+    "• Qué trabajos, clientes, estudios u obligaciones fijas tenés hoy "
+    "(si tenés más de un trabajo o proyecto, nombrá cada uno por separado).\n"
+    "• Qué temas personales o de casa querés llevar aparte.\n"
+    "• 2 o 3 cosas concretas que solés necesitar anotar o recordar "
+    "(por ejemplo: pendientes de un trabajo, seguimientos, trámites, ideas o recordatorios).\n\n"
+    "Con eso te armo un primer esquema ordenado para que lo revises y ajustemos lo que haga falta."
+)
+ASK_MORE = (
+    "Me quedó corto para armar el esquema. "
+    "Nombrá cada trabajo o proyecto por separado, "
+    "qué temas de casa querés aparte, "
+    "y dos o tres cosas concretas que anotar o recordar."
 )
 RESUME_LINE = "Cuando quieras, seguimos con el esquema inicial."
 CLARIFY_MESSAGE = "No pude armar el esquema con eso. Nombrá un área y un ejemplo de nota."

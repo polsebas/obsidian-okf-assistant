@@ -31,7 +31,8 @@ _BOT_TOKEN = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{10,}$")
 _ATTEMPTS = 3
 _DEFAULT_HOST = "http://127.0.0.1:11434"
 _DEFAULT_MODELS = ("qwen3.5:3b", "qwen3.5:9b", "qwen3.5:14b")
-_EMBEDDING_MARKERS = ("embed", "bge-", "mxbai-embed", "nomic-embed", "snowflake-arctic-embed")
+_EMBEDDING_MARKERS = ("embed", "bge-", "e5-", "snowflake-arctic-embed")
+_CHAT_FALLBACK = "qwen3:8b"
 _PROFILES = frozenset({"conservative", "strict", "agile"})
 
 OllamaProbe = Callable[[str], tuple[bool, tuple[str, ...]]]
@@ -171,6 +172,8 @@ def run_init_wizard(
         console.print(f"Ollama no respondió en {host}. Uso los nombres por defecto.")
     elif not models:
         console.print("Ollama respondió sin modelos. Uso los nombres por defecto.")
+    elif not any(not is_embedding_model(name) for name in models):
+        console.print(f"No hay un modelo de chat instalado. ollama pull {_CHAT_FALLBACK}")
     if _yes(input_fn("¿Querés elegir los modelos ahora? [s/N]: ")):
         console.print(f"Voy a usar: {proposal[0]}, {proposal[1]} y {proposal[2]}.")
         picked = _ask_models(input_fn, console, proposal)
@@ -467,8 +470,16 @@ def _permission_profile(raw: str) -> str:
     return ""
 
 
+def is_embedding_model(model_name: str) -> bool:
+    """Un embedding no puede quedar como modelo de chat."""
+    folded = model_name.casefold()
+    return any(marker in folded for marker in _EMBEDDING_MARKERS)
+
+
 def _propose_models(available: tuple[str, ...]) -> tuple[str, str, str]:
-    names = [name for name in available if not _is_embedding(name)]
+    names = [name for name in available if not is_embedding_model(name)]
+    if available and not names:
+        return (_CHAT_FALLBACK, _CHAT_FALLBACK, _CHAT_FALLBACK)
 
     def pick(preferred: str, index: int) -> str:
         if preferred in names:
@@ -482,11 +493,6 @@ def _propose_models(available: tuple[str, ...]) -> tuple[str, str, str]:
         pick(_DEFAULT_MODELS[1], 0),
         pick(_DEFAULT_MODELS[2], len(names) - 1),
     )
-
-
-def _is_embedding(name: str) -> bool:
-    folded = name.casefold()
-    return any(marker in folded for marker in _EMBEDDING_MARKERS)
 
 
 def _parse_models(raw: str) -> tuple[str, str, str] | None:

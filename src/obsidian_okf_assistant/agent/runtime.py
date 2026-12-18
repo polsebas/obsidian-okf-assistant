@@ -36,6 +36,7 @@ from obsidian_okf_assistant.agent.models import (
 )
 from obsidian_okf_assistant.agent.note_orchestration import NoteOrchestrator, OrganizeReport
 from obsidian_okf_assistant.agent.onboarding import (
+    ASK_MORE,
     CARD_MESSAGE,
     CLARIFY_MESSAGE,
     OPEN_QUESTION,
@@ -334,10 +335,10 @@ class AssistantRuntime:
             return f"{reply}\n\n{RESUME_LINE}".strip()
         if not reviewing:
             if action != "propose":
-                return OPEN_QUESTION
+                return ASK_MORE
             draft = normalize_schema_draft(parsed.get("areas"), parsed.get("relations"))
             if not draft.areas:
-                return OPEN_QUESTION
+                return ASK_MORE
             self.store.save_onboarding_state(
                 state.model_copy(
                     update={

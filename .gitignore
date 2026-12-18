@@ -5,6 +5,9 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .env
+.coverage
+.env.live-test
+.env.*-test
 dist/
 *.egg-info/
 plugins/obsidian/node_modules/

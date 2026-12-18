@@ -48,11 +48,19 @@ from obsidian_okf_assistant.vault.errors import VaultConflictError
 _VERSION = "0.1.0"
 
 
-def create_app(runtime: AssistantRuntime, *, api_token: str | None = None) -> FastAPI:
-    """Arma la app. ``/health`` no pide token. ``/v1/`` sí, si hay secreto."""
+def create_app(
+    runtime: AssistantRuntime,
+    *,
+    api_token: str | None = None,
+    runtime_lock: threading.Lock | None = None,
+) -> FastAPI:
+    """Arma la app. ``/health`` no pide token. ``/v1/`` sí, si hay secreto.
+
+    Si ``runtime_lock`` viene de afuera, el canal y la API comparten el mismo candado.
+    """
     app = FastAPI(title="obsidian-okf-assistant")
     app.state.runtime = runtime
-    app.state.lock = threading.Lock()
+    app.state.lock = runtime_lock if runtime_lock is not None else threading.Lock()
     _install_handlers(app)
     app.add_api_route("/health", _health, methods=["GET"], response_model=HealthDTO)
 

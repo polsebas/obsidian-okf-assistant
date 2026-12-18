@@ -1,14 +1,43 @@
 # obsidian-okf-assistant
 
-Template de asistente personal multi-tarea para Obsidian. Corre embebido y portable, sobre Agno, Ollama, OKF y MemGraphRAG. El vault del usuario no se versiona y no se inicializa con Git.
+Asistente personal para una carpeta de notas. Corre en tu computadora, con Ollama, y podés hablarle por Telegram o por la terminal. Las notas siguen siendo archivos Markdown. Nada se versiona dentro de esa carpeta.
 
-Este repositorio es el bootstrap del entorno: reglas de Cursor, contratos de Spec-Driven Development, esqueleto del paquete, plantilla de Agent Skills y CI. La lógica de cada módulo entra después, con una spec aprobada en `specs/` y una tarea explícita en `tasks/`.
+**v0.1-beta** cierra la etapa preliminar: notas, memoria, aprobaciones, alta en tres pasos, tareas y recordatorios en el vault, ordenar la bandeja, renombrar un área, una nota o un tag, y un arranque único.
 
-El orden de construcción está en [`CAPABILITY_MAP.md`](CAPABILITY_MAP.md). El primer módulo es `okf-vault` ([`specs/SPEC-okf-vault.md`](specs/SPEC-okf-vault.md)).
+## Inicio rápido
+
+Hace falta [uv](https://docs.astral.sh/uv/) y Ollama con un modelo de chat (`ollama pull qwen3:8b`).
+
+```bash
+./start.sh
+```
+
+Eso mismo es `uv sync --extra voice && uv run assistant start`. La guía para una primera persona, sin jerga, está en [`docs/QUICKSTART.md`](docs/QUICKSTART.md).
+
+## Comandos
+
+| Comando | Para qué |
+| --- | --- |
+| `assistant start` | Canal activo y API local en `127.0.0.1`. `--check-only` solo revisa. `--no-api` no abre la API. |
+| `assistant init` | Primera configuración: carpeta de notas, permisos, modelos, Telegram o GitHub. |
+| `assistant chat` | Una conversación en la terminal. |
+| `assistant sync` | Vuelve a leer las notas. |
+| `assistant audit` | Notas que nadie enlaza. |
+| `assistant organize` | Propone dónde guardar lo que está en `Inbox/`. |
+| `assistant tasks` | Ver, anotar o cerrar pendientes. |
+| `assistant reminders` | Ver o cancelar recordatorios. |
+| `assistant cards` | Tarjetas de aprobación pendientes. |
+| `assistant skills` | Skills cargadas. |
+
+En Telegram: `/tasks`, `/done`, `/reminders`, `/cancel`, `/organize`, `/cards`, `/sync`, `/audit`.
+
+## Qué queda para v0.2
+
+Un `initial_prompt` para que Whisper escuche mejor los nombres propios, `/scope` cuando hay más de un trabajo, una taxonomía viva con alias, y Google Calendar.
 
 ## Desarrollo
 
-Hace falta Python 3.11+ y [uv](https://docs.astral.sh/uv/).
+Python 3.11+ y uv.
 
 ```bash
 uv sync
@@ -18,13 +47,4 @@ uv run pytest
 uv run python scripts/check_orphan_skills.py
 ```
 
-Copiar `.env.example` a `.env` para el vault local, el directorio de datos y los modelos de Ollama. `.env` no se commitea.
-
-Las skills viven en `skills/<nombre>/SKILL.md`. `scripts/check_orphan_skills.py` exige que el directorio sea `kebab-case`, que coincida con `name`, que exista `metadata.version`, y que todo archivo extra de la skill esté referenciado en su `SKILL.md`.
-
-## Límites
-
-- Las garantías de seguridad y de negocio van en código (Tool Gateway, PEP/PDP, ValidationEngine), no solo en el prompt.
-- Toda mutación fuera de `Inbox/` o sobre una nota existente sigue `PREPARED → APPROVED → DISPATCHED`.
-- No se ejecutan comandos `git` dentro del vault.
-- No se agregan `torch`, `sentence-transformers` ni `chromadb`.
+`.env.example` lista la configuración. `.env` no se commitea. Las garantías de escritura viven en el código (compuerta de herramientas y tarjetas de aprobación), no solo en el prompt.

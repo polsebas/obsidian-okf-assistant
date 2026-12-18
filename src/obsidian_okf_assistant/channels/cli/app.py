@@ -128,6 +128,17 @@ def main(
     except SystemExit as exc:
         return _status(exc.code)
     root = cwd or Path.cwd()
+    if args.command == "start":
+        from obsidian_okf_assistant.channels.cli.start import run_start
+
+        return run_start(
+            args,
+            console=output,
+            cwd=root,
+            environ=dict(environ or os.environ),
+            read_line=read_line,
+            install_signals=True,
+        )
     if args.command == "init":
         try:
             return _init_command(args, output, root, environ)
@@ -155,6 +166,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="assistant")
     parser.add_argument("--debug", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)
+    start = commands.add_parser("start", help="Levanta el canal activo y la API local")
+    start.add_argument("--env-file", default=".env")
+    start.add_argument(
+        "--channel",
+        choices=("auto", "telegram", "github", "all", "chat"),
+        default="auto",
+    )
+    start.add_argument("--no-api", action="store_true")
+    start.add_argument("--check-only", action="store_true")
     init = commands.add_parser("init", help="Prepara carpetas y deja el alta en INFRA_READY")
     init.add_argument("--reset-interview", action="store_true")
     init.add_argument("--env-file", default=None)

@@ -10,6 +10,7 @@ import yaml
 
 from obsidian_okf_assistant.agent.models import TurnOrigin, TurnRequest
 from obsidian_okf_assistant.agent.onboarding import (
+    ASK_MORE,
     OPEN_QUESTION,
     OnboardingPhase,
     OnboardingState,
@@ -46,7 +47,9 @@ def test_a_greeting_asks_once_and_does_not_echo(tmp_path: Path) -> None:
         assert state.status is OnboardingStatus.INTERVIEW_IN_PROGRESS
         assert state.phase is OnboardingPhase.CAPTURING
         assert started.reply == OPEN_QUESTION
-        assert "hola" not in started.reply.casefold()
+        assert "trabajos" in started.reply
+        assert "audio" in started.reply
+        assert started.reply.casefold().strip() != "hola"
         assert started.static_prefix.encode() == prefix
         assert "ONBOARDING_STATE" not in started.dynamic_block
         assert len(model.requests) == 1
@@ -162,7 +165,8 @@ def test_the_schema_call_sends_messages_the_model_can_read(tmp_path: Path) -> No
         result = runtime.run_turn(
             TurnRequest(task_id="alta", origin=TurnOrigin.USER, text="trabajo y tareas de la semana")
         )
-        assert result.reply == OPEN_QUESTION
+        assert result.reply == ASK_MORE
+        assert "espacio de trabajo" not in result.reply
     finally:
         _close(runtime)
 

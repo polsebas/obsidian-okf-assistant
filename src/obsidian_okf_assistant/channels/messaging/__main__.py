@@ -518,5 +518,71 @@ def _transient(exc: BaseException) -> bool:
     return bool(getattr(exc, "transient", False))
 
 
+def run_attached(
+    channel: str,
+    runtime: AssistantRuntime,
+    *,
+    cli: CLISettings,
+    lock: threading.Lock,
+    cwd: Path,
+    environ: Mapping[str, str] | None,
+    stop: threading.Event,
+) -> int:
+    """Escucha con un runtime que ya existe. No lo cierra: lo cierra quien lo creó."""
+    store = SQLiteInboxStore(cli.assistant_data_dir / "messaging.sqlite3")
+    bridges: list[object] = []
+    try:
+        slots: list[_Slot] = []
+        pause_after = 0.0
+        if channel in {"telegram", "all"}:
+            telegram_settings = load_telegram_settings_from_env(cwd=cwd, base=environ)
+            telegram = TelegramBridge(
+                telegram_settings,
+                runtime,
+                store,
+                transcriber=FasterWhisperTranscriber(telegram_settings.voice_model),
+            )
+            bridges.append(telegram)
+            slots.append(
+                _Slot(
+                    telegram,
+                    interval=float(telegram_settings.poll_timeout_seconds),
+                    token=telegram_settings.bot_token,
+                )
+            )
+            with lock:
+                telegram.send_onboarding_opening()
+        if channel in {"github", "all"}:
+            github_settings = GitHubBridgeSettings.load(cwd=cwd, base=environ)
+            github = GitHubIssuesBridge(github_settings, runtime, store)
+            bridges.append(github)
+            slots.append(
+                _Slot(
+                    github,
+                    interval=float(github_settings.poll_interval_seconds),
+                    token=github_settings.token,
+                )
+            )
+            pause_after = float(github_settings.poll_interval_seconds)
+        if not slots:
+            raise MessagingConfigError(f"canal desconocido: {channel}")
+        run_coordinated(
+            tuple(slots),
+            once=False,
+            pause_after=pause_after,
+            stop=stop,
+            install_signals=False,
+            lock=lock,
+            vault_resync_interval=cli.vault_resync_interval_seconds,
+        )
+    finally:
+        for bridge in bridges:
+            close = getattr(bridge, "close", None)
+            if callable(close):
+                close()
+        store.close()
+    return 0
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

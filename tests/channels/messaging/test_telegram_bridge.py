@@ -497,7 +497,7 @@ def test_onboarding_opening_is_sent_once_and_not_repeated_after_an_error(
         assert (
             runtime.store.get_onboarding_state().status is OnboardingStatus.INTERVIEW_IN_PROGRESS
         )
-        assert "áreas principales" in str(api.sent[0]["text"])
+        assert "espacio de trabajo" in str(api.sent[0]["text"])
         assert bridge.send_onboarding_opening() == 0
         assert len(api.sent) == 1
         assert bridge.poll_once() == 1
