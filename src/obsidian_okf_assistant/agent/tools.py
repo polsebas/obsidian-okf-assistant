@@ -15,7 +15,7 @@ from obsidian_okf_assistant.agent.errors import (
     SkillLoadError,
 )
 from obsidian_okf_assistant.agent.policy import ToolGateway
-from obsidian_okf_assistant.memory.errors import MemoryPersistenceError
+from obsidian_okf_assistant.memory.errors import MemoryError, MemoryPersistenceError
 from obsidian_okf_assistant.vault.errors import (
     VaultConflictError,
     VaultPathError,
@@ -40,6 +40,7 @@ _RECOVERABLE = (
     VaultConflictError,
     ApprovalError,
     SkillLoadError,
+    MemoryError,
 )
 _INBOX_HINT = "Usa una ruta bajo Inbox/ terminada en .md, por ejemplo: Inbox/nota-rapida.md"
 _TOOL_RESULT_LIMIT = 8000
@@ -106,7 +107,7 @@ def build_agent_tools(gateway: ToolGateway) -> list[Callable[..., str]]:
         return _call(gateway, "search_memory", {"text": text})
 
     def expand_evidence(fact_id: str) -> str:
-        """Expande la evidencia de un hecho."""
+        """Expande un hecho de search_memory. fact_id no es una ruta de nota."""
         return _call(gateway, "expand_evidence", {"fact_id": fact_id})
 
     def audit_unlinked() -> str:
@@ -315,6 +316,8 @@ def _code(exc: BaseException) -> str:
         return "APPROVAL"
     if isinstance(exc, SkillLoadError):
         return "SKILL_LOAD"
+    if isinstance(exc, MemoryError):
+        return "MEMORY"
     return "TOOL_ERROR"
 
 
@@ -328,6 +331,11 @@ _KEEP_FRONTMATTER_HINT = (
 
 
 def _hint(name: str, exc: BaseException) -> str:
+    if name == "expand_evidence" and isinstance(exc, MemoryError):
+        return (
+            "fact_id es el id de un hecho de search_memory, no una ruta. "
+            "Para leer la nota usá read_note con la ruta terminada en .md."
+        )
     if name == "create_inbox_note" and isinstance(exc, PolicyDeniedError) and "Inbox/" in str(exc):
         return _INBOX_HINT
     if isinstance(exc, VaultValidationError) and "nota nueva" in str(exc):

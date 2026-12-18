@@ -70,6 +70,21 @@ def test_inbox_rejection_returns_a_hint_and_the_retry_writes(tmp_path: Path, cap
         _close(runtime)
 
 
+def test_missing_evidence_returns_an_observation(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path, ScriptedModel(script=[]))
+    try:
+        tools = {tool.__name__: tool for tool in runtime.tools}
+        raw = tools["expand_evidence"](
+            "AGIP/Referencias/ahip-reinicio-wsfir-antes-de-parchear-kernel-prod-linux-01"
+        )
+        observed = json.loads(raw)
+        assert observed["ok"] is False
+        assert observed["error_code"] == "MEMORY"
+        assert "read_note" in observed["hint"]
+    finally:
+        _close(runtime)
+
+
 def test_budget_and_ledger_errors_escape_the_tool_wrapper(tmp_path: Path) -> None:
     runtime = _runtime(tmp_path, ScriptedModel(script=[]))
     try:

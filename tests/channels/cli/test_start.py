@@ -63,7 +63,7 @@ def test_check_only_ok_and_actionable_ollama_errors(tmp_path: Path) -> None:
     )
     assert embed == 1
     assert "embeddings" in embed_text
-    assert "uv run assistant init" in embed_text
+    assert "uv run assistant init" in " ".join(embed_text.split())
 
 
 def test_missing_voice_warns_without_blocking_telegram(tmp_path: Path) -> None:
@@ -269,7 +269,7 @@ def _run(
             _env(tmp_path, vault, primary=primary, extra=extra),
             encoding="utf-8",
         )
-    console = Console(record=True, no_color=True, width=120)
+    console = Console(record=True, no_color=True, width=200)
     args = argparse.Namespace(
         env_file=".env",
         channel=channel,
