@@ -319,3 +319,27 @@ VR-T1 Plan de renombre y scope en SQLite
 - El set de pruebas de punta a punta (VR-T3).
 - `voice.py` y `initial_prompt`.
 - Git dentro del vault del usuario.
+
+# Plan — Quickstart v0.1-beta
+
+Spec: [`specs/SPEC-quickstart.md`](../specs/SPEC-quickstart.md).
+
+```text
+QS-T1 Mensaje de alta y filtro de embeddings
+  → QS-T2 assistant start, API compartida y ./start.sh
+    → QS-T3 Documentación y higiene del repo
+```
+
+## Decisiones que las tareas tienen que respetar
+
+- El canal activo y la API local comparten un `AssistantRuntime` y un `threading.Lock`. `--no-api` no levanta la API.
+- `./start.sh` no contiene lógica de arranque. Delega en `assistant start`.
+- El preflight no imprime tokens. Un modelo de embeddings no puede quedar como modelo de chat.
+- La API solo escucha en loopback.
+- El primer mensaje de `capturing` es el texto descriptivo de la spec. `ask_more` no lo repite entero.
+- Whisper y `initial_prompt` quedan afuera.
+
+## Fuera de QS-T1 y QS-T2
+
+- El cierre de README, quickstart y `.gitignore` (QS-T3).
+- Git dentro del vault del usuario.

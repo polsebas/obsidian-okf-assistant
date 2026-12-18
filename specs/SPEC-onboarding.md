@@ -58,7 +58,20 @@ Un turno `USER` con `INFRA_READY` pasa a `INTERVIEW_IN_PROGRESS` y `capturing`. 
 
 En `capturing`:
 
-- Un saludo corto, o un JSON `ask_more` sin áreas, devuelve una sola pregunta: las áreas principales y dos o tres ejemplos de notas de esta semana. No repite el texto de la persona.
+- El primer mensaje, y un saludo corto, es este texto. No usa el modelo y no repite lo que dijo la persona:
+
+  ```text
+  ¡Hola! Antes de empezar, armemos juntos tu espacio de trabajo en un minuto. Podés responderme con un audio corto o por texto, sin preocuparte por el orden.
+
+  Contame brevemente cómo se reparte tu semana:
+  • Qué trabajos, clientes, estudios u obligaciones fijas tenés hoy (si tenés más de un trabajo o proyecto, nombrá cada uno por separado).
+  • Qué temas personales o de casa querés llevar aparte.
+  • 2 o 3 cosas concretas que solés necesitar anotar o recordar (por ejemplo: pendientes de un trabajo, seguimientos, trámites, ideas o recordatorios).
+
+  Con eso te armo un primer esquema ordenado para que lo revises y ajustemos lo que haga falta.
+  ```
+
+- Si la persona ya contestó y el modelo pide `ask_more`, o el `propose` no trae áreas, la repregunta es corta y concreta. No vuelve a pegar el bloque inicial.
 - Si hay contenido, una sola llamada pide `{"action": "propose" | "ask_more" | "side_task", "areas": [...], "relations": [...]}`.
 - `propose` guarda el texto en `raw_inputs`, normaliza el borrador en Python, pasa a `reviewing` y devuelve el árbol.
 - `side_task` corre el turno normal de tools y no toca `OnboardingState`. Al final recuerda que se puede seguir con el esquema.

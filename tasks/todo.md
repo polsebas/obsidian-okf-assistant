@@ -1203,3 +1203,87 @@ Verificación:
 ```bash
 uv run pytest tests/agent/test_vault_rename.py
 ```
+
+## QS-T1 — Mensaje de alta y embeddings
+
+Estado: pendiente.
+
+Depende de la spec de quickstart.
+
+Criterios de aceptación:
+
+- El saludo de `capturing` describe trabajos, obligaciones, varios proyectos y temas personales, sin jerga.
+- `ask_more` repregunta corto y no repite ese bloque.
+- `is_embedding_model` deja afuera `nomic-embed-text` y, si solo hay embeddings, el init cae en `qwen3:8b` y muestra `ollama pull qwen3:8b`.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/onboarding.py`
+- `src/obsidian_okf_assistant/agent/runtime.py`
+- `src/obsidian_okf_assistant/channels/cli/init_wizard.py`
+- `tests/agent/test_onboarding_runtime.py`
+- `tests/channels/cli/test_init_wizard.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_onboarding_runtime.py tests/channels/cli/test_init_wizard.py
+```
+
+## QS-T2 — assistant start
+
+Estado: pendiente.
+
+Depende de QS-T1.
+
+Criterios de aceptación:
+
+- `assistant start` hace preflight fail-fast, resuelve `--channel auto` y, por defecto, escucha el canal y la API en `127.0.0.1` con el mismo runtime.
+- `--check-only` no arranca nada. `--no-api` omite la API.
+- `./start.sh` solo prepara `uv` y delega.
+- Los tests no filtran `TELEGRAM_BOT_TOKEN`, `GITHUB_BRIDGE_TOKEN` ni `ASSISTANT_API_TOKEN`.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/channels/cli/start.py`
+- `src/obsidian_okf_assistant/channels/cli/app.py`
+- `src/obsidian_okf_assistant/channels/local_api/app.py`
+- `start.sh`
+- `tests/channels/cli/test_start.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/channels/cli/test_start.py
+uv run assistant start --help
+bash -n start.sh
+```
+
+## QS-T3 — Documentación
+
+Estado: pendiente.
+
+Depende de QS-T2.
+
+Criterios de aceptación:
+
+- `.gitignore` excluye `.coverage`, `.env.live-test` y `.env.*-test`, y no excluye `.env.example`.
+- `.env.example` cubre las variables que lee el código, con el default real.
+- `README.md`, `docs/QUICKSTART.md` y `CAPABILITY_MAP.md` describen el cierre v0.1-beta y el comando `./start.sh`.
+
+Archivos:
+
+- `.gitignore`
+- `.env.example`
+- `README.md`
+- `docs/QUICKSTART.md`
+- `CAPABILITY_MAP.md`
+
+Verificación:
+
+```bash
+uv run ruff check src tests scripts
+uv run mypy --strict src
+uv run pytest
+uv run python scripts/check_orphan_skills.py
+```
