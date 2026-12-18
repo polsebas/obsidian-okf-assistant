@@ -24,6 +24,7 @@ from obsidian_okf_assistant.agent.tasks_reminders import (
     resolve_reminder_ref,
     resolve_task_ref,
 )
+from obsidian_okf_assistant.agent.vault_rename import RenamePlan
 from obsidian_okf_assistant.memory.engine import MemoryEngine
 from obsidian_okf_assistant.memory.models import (
     MemoryQuery,
@@ -188,6 +189,14 @@ class ListRemindersPayload(BaseModel):
     scope: str | None = None
 
 
+class ProposeRenamePayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    old_name: str
+    new_name: str
+    kind: str = "auto"
+
+
 class CancelReminderPayload(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -212,6 +221,7 @@ _SCHEMAS: dict[str, type[BaseModel]] = {
     "schedule_reminder": ScheduleReminderPayload,
     "list_reminders": ListRemindersPayload,
     "cancel_reminder": CancelReminderPayload,
+    "propose_rename": ProposeRenamePayload,
 }
 
 
@@ -223,6 +233,9 @@ class ApprovalPreparer(Protocol):
 
     def prepare_delete(self, task_id: str, source_path: str, summary: str) -> ApprovalCard:
         """Arma una tarjeta de borrado. No toca el disco."""
+
+    def prepare_rename(self, plan: RenamePlan, *, actor: str, session_id: str) -> ApprovalCard:
+        """Arma la tarjeta de renombre. No mueve archivos."""
 
     def prepare_onboarding_commit(
         self,
@@ -310,6 +323,12 @@ class PolicyEngine:
                     effect=PolicyEffect.PREPARE,
                 )
             return decision
+        if tool_name == "propose_rename":
+            return PolicyDecision(
+                tool_name=tool_name,
+                risk=RiskClass.HIGH,
+                effect=PolicyEffect.PREPARE,
+            )
         if tool_name in {"propose_write", "propose_delete"}:
             return PolicyDecision(tool_name=tool_name, risk=RiskClass.HIGH, effect=PolicyEffect.PREPARE)
         raise PolicyDeniedError(f"herramienta desconocida: {tool_name}")
@@ -382,12 +401,15 @@ class ToolGateway:
         if isinstance(payload, ProposeWritePayload) and decision.effect is PolicyEffect.PREPARE:
             card = self.approvals.prepare_write(payload.task_id, _as_write(payload), payload.summary)
             return f"PREPARED {card.command_id}"
+        if isinstance(payload, ProposeRenamePayload) and decision.effect is PolicyEffect.PREPARE:
+            return self._prepare_rename(payload)
         if isinstance(payload, ProposeDeletePayload) and decision.effect is PolicyEffect.PREPARE:
             card = self.approvals.prepare_delete(payload.task_id, payload.source_path, payload.summary)
             return f"PREPARED {card.command_id}"
         if isinstance(payload, ReadNotePayload):
-            note = self.vault.parse_note(Path(payload.source_path))
-            raw = resolve_inside_vault(self.vault.vault_root, payload.source_path).read_text(
+            source_path = normalize_note_source_path(payload.source_path)
+            note = self.vault.parse_note(Path(source_path))
+            raw = resolve_inside_vault(self.vault.vault_root, source_path).read_text(
                 encoding="utf-8"
             )
             return f"source_path: {note.source_path}\nconcept_id: {note.concept_id}\n{raw}"
@@ -476,6 +498,25 @@ class ToolGateway:
         except AgentError as exc:
             raise PolicyDeniedError(str(exc)) from exc
         raise PolicyDeniedError(f"efecto no permitido para {type(payload).__name__}")
+
+    def _prepare_rename(self, payload: ProposeRenamePayload) -> str:
+        from obsidian_okf_assistant.agent.tools import turn_task_id
+        from obsidian_okf_assistant.agent.vault_rename import build_rename_plan
+
+        task_id = turn_task_id()
+        if task_id is None or task_id.strip() == "":
+            raise PolicyDeniedError("falta la tarea del turno")
+        try:
+            plan = build_rename_plan(
+                self.vault.vault_root,
+                payload.old_name,
+                payload.new_name,
+                payload.kind,
+            )
+        except AgentError as exc:
+            raise PolicyDeniedError(str(exc)) from exc
+        card = self.approvals.prepare_rename(plan, actor="user", session_id=task_id)
+        return f"PREPARED {card.command_id}"
 
     def _capture(self, payload: CaptureNotePayload) -> str:
         from obsidian_okf_assistant.agent.note_orchestration import NoteOrchestrator
@@ -578,6 +619,14 @@ def _typed_frontmatter(source_path: str, content: str) -> bool:
     if not note.frontmatter_present or note.invalid_fields:
         return False
     return bool(note.type or note.tipo)
+
+
+def normalize_note_source_path(source_path: str) -> str:
+    """El índice y la memoria citan el ``concept_id``, sin ``.md``."""
+    cleaned = source_path.strip()
+    if cleaned.endswith(".md"):
+        return cleaned
+    return f"{cleaned}.md"
 
 
 def _under_inbox(source_path: str) -> bool:

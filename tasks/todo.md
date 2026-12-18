@@ -1133,7 +1133,7 @@ uv run pytest tests/channels/cli/test_cli_organize.py tests/channels/messaging/t
 
 ## VR-T1 — Plan de renombre
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de la spec de renombre.
 
@@ -1158,7 +1158,7 @@ uv run pytest tests/agent/test_vault_rename.py
 
 ## VR-T2 — Tarjeta única
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de VR-T1.
 
@@ -1184,7 +1184,7 @@ uv run pytest tests/agent/test_vault_rename.py tests/channels/local_api/test_con
 
 ## VR-T3 — Pruebas del circuito
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de VR-T2.
 

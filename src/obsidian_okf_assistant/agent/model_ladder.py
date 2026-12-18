@@ -120,9 +120,27 @@ class _OllamaCtor(Protocol):
         *,
         id: str,
         host: str,
-        options: dict[str, float],
+        options: dict[str, float | int],
         request_params: dict[str, bool],
     ) -> object: ...
+
+
+# La ventana por defecto de Ollama recorta el pedido desde el principio.
+# En qwen3.8 eso borra el mensaje de la persona y el renderer responde 500.
+OLLAMA_NUM_CTX = 32768
+_CONTEXT_OVERFLOW = "no user query found in messages"
+_CONTEXT_OVERFLOW_REPLY = (
+    "No pude cerrar la respuesta: el contexto del modelo se quedó corto "
+    "después de leer las notas. Probá de nuevo con una pregunta más corta."
+)
+
+
+def soften_model_failure(text: str) -> str:
+    """No le mostramos al usuario el 500 crudo del renderer."""
+    folded = " ".join(text.casefold().split())
+    if _CONTEXT_OVERFLOW in folded:
+        return _CONTEXT_OVERFLOW_REPLY
+    return text
 
 
 def _build_ollama(spec: ModelSpec) -> object:
@@ -131,7 +149,7 @@ def _build_ollama(spec: ModelSpec) -> object:
     return ctor(
         id=spec.model_id,
         host=spec.host,
-        options={"temperature": 0.0},
+        options={"temperature": 0.0, "num_ctx": OLLAMA_NUM_CTX},
         request_params={"think": spec.think},
     )
 

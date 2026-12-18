@@ -17,6 +17,7 @@ from obsidian_okf_assistant.agent.model_ladder import (
     ModelTier,
     fallback_reply,
     model_reply_unusable,
+    soften_model_failure,
     suggest_tool_model,
     unique_model_ids,
 )
@@ -40,13 +41,23 @@ def _ladder(factory: ModelFactory, clock: list[datetime]) -> ModelLadder:
     return ModelLadder(specs, factory, clock=lambda: clock[0])
 
 
+def test_a_context_overflow_does_not_reach_the_user() -> None:
+    raw = "no user query found in messages (status code: 500)"
+    softened = soften_model_failure(raw)
+    assert "500" not in softened
+    assert "más corta" in softened
+    assert soften_model_failure("el índice de HIP tiene una referencia") == (
+        "el índice de HIP tiene una referencia"
+    )
+
+
 def test_ollama_factory_is_offline_and_extensible() -> None:
     spec = ModelSpec(provider="ollama", model_id="qwen3.5:3b", host="http://127.0.0.1:11434")
     model = ModelFactory().build(spec)
     assert type(model).__name__ == "Ollama"
     assert getattr(model, "id", None) == "qwen3.5:3b"
     assert getattr(model, "host", None) == "http://127.0.0.1:11434"
-    assert getattr(model, "options", None) == {"temperature": 0.0}
+    assert getattr(model, "options", None) == {"temperature": 0.0, "num_ctx": 32768}
     assert getattr(model, "request_params", None) == {"think": False}
     thinking = ModelFactory().build(
         ModelSpec(provider="ollama", model_id="qwen3.5:9b", host="http://127.0.0.1:11434", think=True)

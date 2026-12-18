@@ -34,6 +34,14 @@ from obsidian_okf_assistant.agent.policy import (
     ensure_agent_frontmatter,
 )
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
+from obsidian_okf_assistant.agent.vault_rename import (
+    RenameIOFault,
+    RenamePlan,
+    RenameRollbackFailed,
+    RenameRolledBack,
+    execute_rename_plan,
+    plan_digest,
+)
 from obsidian_okf_assistant.memory.engine import MemoryEngine
 from obsidian_okf_assistant.memory.models import OperationalEventType
 from obsidian_okf_assistant.vault.errors import VaultConflictError, VaultPathError
@@ -63,6 +71,7 @@ class ApprovalService:
         self.config = config or RuntimeConfig()
         self._clock = clock or (lambda: datetime.now(UTC))
         self.after_note: Callable[[str], None] | None = None
+        self.rename_fault: RenameIOFault | None = None
 
     def prepare_write(
         self,
@@ -310,6 +319,19 @@ class ApprovalService:
             )
             self._event(OperationalEventType.TOOL_REJECTED, f"{actor} {command_id} {exc}", moment)
             return record
+        except RenameRolledBack as exc:
+            record = self.store.transition_mutation(
+                command_id,
+                MutationStatus.REJECTED_NO_EFFECT,
+                moment,
+            )
+            self._event(OperationalEventType.TOOL_FAILED, f"{actor} {command_id} {exc}", moment)
+            return record
+        except RenameRollbackFailed as exc:
+            self.store.transition_mutation(command_id, MutationStatus.UNCERTAIN, moment)
+            self._move(mutation.task_id, TaskStatus.RECONCILING, moment)
+            self._event(OperationalEventType.TOOL_FAILED, f"{actor} {command_id} {exc}", moment)
+            raise UncertainMutationError(f"efecto incierto en {mutation.source_path}") from exc
         except Exception as exc:
             self.store.transition_mutation(command_id, MutationStatus.UNCERTAIN, moment)
             self._move(mutation.task_id, TaskStatus.RECONCILING, moment)
@@ -432,6 +454,9 @@ class ApprovalService:
         if kind in {"move", "merge"}:
             self._apply_relocation(command_id, payload)
             return
+        if kind == "rename":
+            self._apply_rename(command_id, payload)
+            return
         if kind == "delete":
             expected = _optional_str(payload, "expected_sha256")
             self.vault.delete(
@@ -539,6 +564,69 @@ class ApprovalService:
         )
         self._notify(destination_path)
 
+    def prepare_rename(self, plan: RenamePlan, *, actor: str, session_id: str) -> ApprovalCard:
+        del actor
+        moment = self._clock()
+        blocked = self._blocked_plan_path(plan.touched_paths(), ignore="")
+        if blocked is not None:
+            raise ApprovalError(f"{blocked} tiene una mutación en curso")
+        digest = plan_digest(plan)
+        command_id = _command_id("rename")
+        self.store.create_mutation(
+            command_id=command_id,
+            task_id=session_id,
+            source_path=plan.source_path or plan.old_name,
+            created_at=moment,
+            risk=RiskClass.HIGH,
+            expected_sha256=None,
+        )
+        self.store.set_mutation_payload(
+            command_id,
+            kind="rename",
+            payload_json=_dump({"kind": "rename", "plan": plan.model_dump(mode="json")}),
+        )
+        self.store.transition_mutation(
+            command_id,
+            MutationStatus.PREPARED,
+            moment,
+            approved_payload_hash=digest,
+        )
+        card = self.store.create_approval_card(
+            command_id=command_id,
+            approved_payload_hash=digest,
+            expected_sha256=None,
+            unified_diff=_with_summary(plan.summary, plan.unified_diff),
+            created_at=moment,
+            ttl_seconds=self.config.approval_ttl_seconds,
+        )
+        self._park(session_id, moment)
+        return card
+
+    def _apply_rename(self, command_id: str, payload: dict[str, object]) -> None:
+        raw_plan = payload.get("plan")
+        if not isinstance(raw_plan, dict):
+            raise ApprovalError("falta el plan de renombre")
+        plan = RenamePlan.model_validate(raw_plan)
+        blocked = self._blocked_plan_path(plan.touched_paths(), ignore=command_id)
+        if blocked is not None:
+            raise ApprovalError(f"{blocked} tiene una mutación en curso")
+        execute_rename_plan(
+            self.vault.vault_root,
+            self.vault.assistant_data_dir,
+            plan,
+            command_id,
+            rename_scope=self.memory.rename_session_scope,
+            rename_pending=self.store.rename_pending_reminder_scope,
+            fault=self.rename_fault,
+        )
+
+    def _blocked_plan_path(self, paths: tuple[str, ...], *, ignore: str) -> str | None:
+        for path in paths:
+            for mutation in self.store.blocking_mutations(path):
+                if mutation.command_id != ignore:
+                    return path
+        return None
+
     def _notify(self, source_path: str) -> None:
         if self.after_note is not None:
             self.after_note(source_path)
@@ -552,6 +640,13 @@ class ApprovalService:
         if digest != card.approved_payload_hash:
             raise ApprovalError(f"el hash de {card.command_id} no coincide")
         if kind == "onboarding_commit":
+            return kind, payload
+        if kind == "rename":
+            raw_plan = payload.get("plan")
+            if not isinstance(raw_plan, dict):
+                raise ApprovalError("falta el plan de renombre")
+            if plan_digest(RenamePlan.model_validate(raw_plan)) != card.approved_payload_hash:
+                raise ApprovalError(f"el hash de {card.command_id} no coincide")
             return kind, payload
         if kind in {"write", "move", "merge"}:
             content_key = "content" if kind == "write" else "proposed_content"
@@ -652,6 +747,11 @@ def _payload_digest(kind: str, payload: dict[str, object]) -> str:
         )
     if kind in {"move", "merge"}:
         return _relocation_hash(payload)
+    if kind == "rename":
+        raw_plan = payload.get("plan")
+        if not isinstance(raw_plan, dict):
+            raise ApprovalError("falta el plan de renombre")
+        return plan_digest(RenamePlan.model_validate(raw_plan))
     return sha256_text(
         "\n".join(
             (

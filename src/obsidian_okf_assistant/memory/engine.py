@@ -75,6 +75,12 @@ class MemoryEngine:
         self._vault = rebuild_projection(self.store, "vault")
         return report
 
+    def rename_session_scope(self, old_scope: str, new_scope: str) -> int:
+        changed = self.store.rename_session_scope(old_scope, new_scope)
+        if changed:
+            self._replace("session")
+        return changed
+
     def record_semantic(self, record: SemanticRecord) -> SemanticRecord:
         stored = self.store.upsert_fact(record)
         self._replace(record.namespace)

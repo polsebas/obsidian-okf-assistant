@@ -19,3 +19,7 @@ Usar `capture_note` con el texto limpio de la persona. No inventes frontmatter, 
 3. Si `new_tags` no está vacío, avisar: `Agregué el tag nuevo `#tag`; si querés fijarlo sumalo a `_meta/schema.md`.
 
 `create_inbox_note` queda para una nota que ya está armada y va directo a `Inbox/`. No edites una nota existente: eso lo resuelve la tarjeta.
+
+## Renombrar
+
+Si la persona pide cambiar el nombre de un área, una carpeta, una nota o un tag (`cambiá hip a agip`), llamá a `propose_rename(old_name, new_name)` una sola vez. No uses `propose_write` ni `propose_delete` para simular el renombre.

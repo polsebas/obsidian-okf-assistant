@@ -20,6 +20,7 @@ from obsidian_okf_assistant.agent.model_ladder import (
     ModelSpec,
     fallback_reply,
     model_reply_unusable,
+    soften_model_failure,
     unique_model_ids,
 )
 from obsidian_okf_assistant.agent.models import (
@@ -85,7 +86,7 @@ _CONSTITUTION = (
 _TOOL_RULES = (
     "Herramientas: read_note, search_memory, expand_evidence, audit_unlinked, "
     "load_skill, load_skill_resource, record_semantic_fact, capture_note, create_inbox_note, "
-    "propose_write, propose_delete, "
+    "propose_write, propose_delete, propose_rename, "
     "add_task, list_tasks, complete_task, schedule_reminder, list_reminders, cancel_reminder. "
     "add_task guarda un pendiente por ámbito y no escribe archivos. "
     "schedule_reminder solo si la persona pidió un aviso, usando el canal del bloque dinámico. "
@@ -100,6 +101,9 @@ _TOOL_RULES = (
     "propose_write(source_path=..., content=..., summary=...) "
     "para generar la tarjeta de aprobación. "
     "propose_delete solo prepara un borrado. "
+    "Para renombrar un área, una nota o un tag, usá propose_rename(old_name, new_name) "
+    "en una sola llamada. "
+    "No uses propose_write y propose_delete para cambiar un nombre. "
     "No tenés approve_card, reject_card, write_note_atomic ni delete.\n"
 )
 _LOG = logging.getLogger("obsidian_okf_assistant.agent")
@@ -794,7 +798,11 @@ def _reply(output: object) -> str:
     content = getattr(cast(Any, output), "content", "")
     if content is None:
         return ""
-    return str(content)
+    text = str(content)
+    softened = soften_model_failure(text)
+    if softened != text:
+        _LOG.warning("el modelo no pudo responder: %s", text)
+    return softened
 
 
 def runtime_paths(assistant_dir: Path) -> tuple[Path, Path]:

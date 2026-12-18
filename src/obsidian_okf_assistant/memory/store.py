@@ -263,6 +263,30 @@ class SQLiteMemoryStore:
             ).fetchall()
         return tuple(_passage_from_row(row) for row in rows)
 
+    def rename_session_scope(self, old_scope: str, new_scope: str) -> int:
+        """Cambia el scope de la sesión. El ledger queda como está."""
+
+        def write() -> int:
+            passages = self._conn.execute(
+                "SELECT COUNT(*) FROM passages WHERE namespace = 'session' AND scope = ?",
+                (old_scope,),
+            ).fetchone()
+            facts = self._conn.execute(
+                "SELECT COUNT(*) FROM semantic_facts WHERE namespace = 'session' AND scope = ?",
+                (old_scope,),
+            ).fetchone()
+            self._conn.execute(
+                "UPDATE passages SET scope = ? WHERE namespace = 'session' AND scope = ?",
+                (new_scope, old_scope),
+            )
+            self._conn.execute(
+                "UPDATE semantic_facts SET scope = ? WHERE namespace = 'session' AND scope = ?",
+                (new_scope, old_scope),
+            )
+            return int(passages[0] if passages else 0) + int(facts[0] if facts else 0)
+
+        return self._persist(write)
+
     def upsert_fact(self, record: SemanticRecord) -> SemanticRecord:
         _require_namespace(record.namespace)
         redacted = redact_and_truncate(record.text)

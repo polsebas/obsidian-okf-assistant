@@ -24,6 +24,22 @@ _NOW = datetime(2026, 12, 9, 16, 0, tzinfo=UTC)
 _NOTE = "---\ntype: note\n---\n\nProbar el plugin.\n"
 
 
+def test_read_note_accepts_a_concept_id_and_clips_a_long_body(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path, ScriptedModel(script=[]))
+    try:
+        note = tmp_path / "vault" / "HIP" / "Referencias"
+        note.mkdir(parents=True)
+        body = "kernel " * 3000
+        (note / "parche.md").write_text(f"---\ntype: note\n---\n\n{body}\n", encoding="utf-8")
+        tools = {tool.__name__: tool for tool in runtime.tools}
+        text = tools["read_note"]("HIP/Referencias/parche")
+        assert "source_path: HIP/Referencias/parche.md" in text
+        assert "recorte" in text
+        assert len(text) < len(body)
+    finally:
+        _close(runtime)
+
+
 def test_inbox_rejection_returns_a_hint_and_the_retry_writes(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     runtime = _runtime(
         tmp_path,

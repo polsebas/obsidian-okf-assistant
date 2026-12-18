@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -385,7 +386,25 @@ class SQLiteRuntimeStore:
             """,
             params,
         ).fetchall()
-        return tuple(_mutation_from_row(row) for row in rows)
+        found = [_mutation_from_row(row) for row in rows]
+        seen = {item.command_id for item in found}
+        extra = self._conn.execute(
+            f"""
+            SELECT command_id, task_id, source_path, status, risk, approved_payload_hash,
+                   expected_sha256, created_at, updated_at, kind, payload_json
+            FROM mutations
+            WHERE status IN ({marks})
+            ORDER BY command_id
+            """,
+            [status.value for status in BLOCKING_MUTATION_STATUSES],
+        ).fetchall()
+        for row in extra:
+            command_id = str(row[0])
+            if command_id in seen or source_path not in _paths_in_payload(row[10]):
+                continue
+            found.append(_mutation_from_row(tuple(row[:10])))
+            seen.add(command_id)
+        return tuple(found)
 
     def record_turn(self, task_id: str, origin: TurnOrigin, created_at: datetime) -> int:
         """Inserta el turno y devuelve la racha autónoma consecutiva."""
@@ -782,6 +801,20 @@ class SQLiteRuntimeStore:
 
         self._persist(write)
 
+    def rename_pending_reminder_scope(self, old_scope: str, new_scope: str) -> int:
+        def write() -> int:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM pending_reminders WHERE scope = ?",
+                (old_scope,),
+            ).fetchone()
+            self._conn.execute(
+                "UPDATE pending_reminders SET scope = ? WHERE scope = ?",
+                (new_scope, old_scope),
+            )
+            return int(row[0] if row else 0)
+
+        return self._persist(write)
+
     def get_active_pending_reminder(
         self,
         actor: str,
@@ -1075,6 +1108,35 @@ def _next_streak(conn: sqlite3.Connection, task_id: str, origin: TurnOrigin) -> 
             break
         streak += 1
     return streak + 1
+
+
+def _paths_in_payload(raw: object) -> set[str]:
+    if not isinstance(raw, str) or raw == "":
+        return set()
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError:
+        return set()
+    if not isinstance(loaded, dict):
+        return set()
+    plan = loaded.get("plan")
+    if not isinstance(plan, dict):
+        return set()
+    found: set[str] = set()
+    moves = plan.get("file_moves")
+    updates = plan.get("file_updates")
+    if isinstance(moves, list):
+        for item in moves:
+            if isinstance(item, dict):
+                for key in ("old_path", "new_path"):
+                    value = item.get(key)
+                    if isinstance(value, str):
+                        found.add(value)
+    if isinstance(updates, list):
+        for item in updates:
+            if isinstance(item, dict) and isinstance(item.get("path"), str):
+                found.add(str(item["path"]))
+    return found
 
 
 def _mutation_from_row(row: tuple[object, ...]) -> MutationRecord:

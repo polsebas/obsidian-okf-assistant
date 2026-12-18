@@ -42,6 +42,7 @@ _RECOVERABLE = (
     SkillLoadError,
 )
 _INBOX_HINT = "Usa una ruta bajo Inbox/ terminada en .md, por ejemplo: Inbox/nota-rapida.md"
+_TOOL_RESULT_LIMIT = 8000
 
 
 def start_turn_task(task_id: str) -> Token[str | None]:
@@ -166,6 +167,14 @@ def build_agent_tools(gateway: ToolGateway) -> list[Callable[..., str]]:
             source_path=source_path,
         )
 
+    def propose_rename(old_name: str, new_name: str, kind: str = "auto") -> str:
+        """Prepara el renombre de un área, una nota o un tag. Una sola tarjeta."""
+        return _call(
+            gateway,
+            "propose_rename",
+            {"old_name": old_name, "new_name": new_name, "kind": kind},
+        )
+
     def propose_delete(task_id: str, source_path: str, summary: str) -> str:
         """Prepara un borrado. No mueve el archivo."""
         return _call(
@@ -239,6 +248,7 @@ def build_agent_tools(gateway: ToolGateway) -> list[Callable[..., str]]:
         create_inbox_note,
         propose_write,
         propose_delete,
+        propose_rename,
         add_task,
         list_tasks,
         complete_task,
@@ -264,7 +274,17 @@ def _call(
         _LOG.warning("tool %s rechazada: %s", name, exc)
         return _observation(name, exc)
     _LOG.info("tool %s ok", name)
-    return result
+    return clip_tool_result(result)
+
+
+def clip_tool_result(text: str) -> str:
+    """Un resultado enorme hace que el renderer de Ollama pierda la pregunta."""
+    if len(text) <= _TOOL_RESULT_LIMIT:
+        return text
+    return (
+        f"{text[:_TOOL_RESULT_LIMIT]}\n"
+        "… (recorte: el texto sigue. Pedí una parte o una nota puntual.)"
+    )
 
 
 def _observation(name: str, exc: BaseException) -> str:
