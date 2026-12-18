@@ -293,3 +293,29 @@ NO-T1 Catálogo del esquema y andamiaje de áreas
 - El subcomando de la CLI y `/organize` de Telegram (NO-T3).
 - Git dentro del vault del usuario.
 - Cambios a `concept_id`, `chunk_id` o `shared/fixtures`.
+
+# Plan — Renombre en el vault
+
+Spec: [`specs/SPEC-vault-rename.md`](../specs/SPEC-vault-rename.md).
+
+```text
+VR-T1 Plan de renombre y scope en SQLite
+  → VR-T2 Tarjeta única propose_rename
+    → VR-T3 Pruebas del circuito completo
+```
+
+## Decisiones que las tareas tienen que respetar
+
+- Un renombre es una sola `ApprovalCard`. No se simula con escribir y borrar.
+- `auto` resuelve área, después nota, después tag. La ambigüedad no emite tarjeta.
+- La prosa del cuerpo de una nota normal no se reescribe. En tareas y recordatorios sí, por palabra completa.
+- Los bloques de código cercados no se tocan.
+- El chequeo de hashes es global y anterior a cualquier byte del vault.
+- El prefijo estático no cambia entre turnos. `shared/fixtures` no se toca.
+- Whisper queda afuera.
+
+## Fuera de VR-T1 y VR-T2
+
+- El set de pruebas de punta a punta (VR-T3).
+- `voice.py` y `initial_prompt`.
+- Git dentro del vault del usuario.

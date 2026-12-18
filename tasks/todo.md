@@ -1130,3 +1130,76 @@ Verificación:
 ```bash
 uv run pytest tests/channels/cli/test_cli_organize.py tests/channels/messaging/test_telegram_organize.py
 ```
+
+## VR-T1 — Plan de renombre
+
+Estado: pendiente.
+
+Depende de la spec de renombre.
+
+Criterios de aceptación:
+
+- `auto` resuelve área, nota única o tag. La ambigüedad y el destino ocupado no arman un plan.
+- El plan reescribe links y frontmatter, y la palabra completa en tareas y recordatorios, sin tocar la prosa de las notas.
+- `rename_session_scope` y `rename_pending_reminder_scope` actualizan el scope. El ledger no se toca.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/vault_rename.py`
+- `src/obsidian_okf_assistant/memory/store.py`
+- `src/obsidian_okf_assistant/memory/engine.py`
+- `src/obsidian_okf_assistant/agent/state_store.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_vault_rename.py
+```
+
+## VR-T2 — Tarjeta única
+
+Estado: pendiente.
+
+Depende de VR-T1.
+
+Criterios de aceptación:
+
+- `propose_rename` siempre prepara una sola tarjeta `rename`.
+- Aprobar verifica todos los hashes antes de escribir, respalda en `.assistant/backups/{command_id}/` y sincroniza el vault al cerrar.
+- Un fallo de disco restaura el backup. Si el rollback falla, la mutación queda `UNCERTAIN`.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/approvals.py`
+- `src/obsidian_okf_assistant/agent/policy.py`
+- `src/obsidian_okf_assistant/agent/tools.py`
+- `src/obsidian_okf_assistant/agent/runtime.py`
+- `skills/vault-inbox-capture/SKILL.md`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_vault_rename.py tests/channels/local_api/test_contract_fixtures.py
+```
+
+## VR-T3 — Pruebas del circuito
+
+Estado: pendiente.
+
+Depende de VR-T2.
+
+Criterios de aceptación:
+
+- Área, nota y tag quedan cubiertos, incluido un PDF que impide borrar la carpeta vieja.
+- `hipótesis` y `chip` no cambian. Un bloque cercado tampoco.
+- El conflicto optimista no toca el disco. El rollback restaura el primer archivo. El rollback fallido deja `UNCERTAIN`.
+
+Archivos:
+
+- `tests/agent/test_vault_rename.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_vault_rename.py
+```
