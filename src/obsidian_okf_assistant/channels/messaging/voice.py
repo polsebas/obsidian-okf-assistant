@@ -180,7 +180,7 @@ def _compat_av_open() -> None:
         return current(*args, **kwargs)
 
     open_compat._okf_compat = True  # type: ignore[attr-defined]
-    av.open = open_compat  # type: ignore[assignment]
+    av.open = open_compat
 
 
 def transcribe_temp_audio(
