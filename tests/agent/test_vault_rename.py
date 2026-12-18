@@ -222,6 +222,36 @@ def test_disk_failure_restores_the_first_file(tmp_path: Path) -> None:
         _close(runtime)
 
 
+def test_two_rename_cards_on_the_same_task_both_apply(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path)
+    vault = tmp_path / "vault"
+    try:
+        _write(
+            vault / "_meta" / "schema.md",
+            "---\ntype: index\n---\n\n## Alfa\n\n#alfa\n\n[[Alfa/_index]]\n\n## Beta\n\n#beta\n\n[[Beta/_index]]\n",
+        )
+        for folder, slug in (("Alfa", "alfa"), ("Beta", "beta")):
+            _write(
+                vault / folder / "_index.md",
+                f"---\ntype: index\ntitle: {folder}\nscope: {slug}\n---\n\nmanual\n",
+            )
+        first = _propose(runtime, "Alfa", "Uno")
+        second = _propose(runtime, "Beta", "Dos")
+        runtime.approve_card(first, "tester")
+        runtime.approve_card(second, "tester")
+        assert (vault / "Uno" / "_index.md").is_file()
+        assert (vault / "Dos" / "_index.md").is_file()
+        assert not (vault / "Alfa").exists()
+        assert not (vault / "Beta").exists()
+        schema = (vault / "_meta" / "schema.md").read_text(encoding="utf-8")
+        assert "## Uno" in schema
+        assert "## Dos" in schema
+        assert runtime.store.get_mutation(first).status is MutationStatus.SUCCEEDED
+        assert runtime.store.get_mutation(second).status is MutationStatus.SUCCEEDED
+    finally:
+        _close(runtime)
+
+
 def test_failed_rollback_leaves_the_mutation_uncertain(tmp_path: Path) -> None:
     runtime = _runtime(tmp_path)
     vault = tmp_path / "vault"

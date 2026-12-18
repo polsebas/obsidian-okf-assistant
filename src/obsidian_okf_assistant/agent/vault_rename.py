@@ -208,6 +208,39 @@ def execute_rename_plan(
         raise RenameRolledBack("se revirtió el renombre") from exc
 
 
+def rebase_rename_plan(vault_root: Path, plan: RenamePlan) -> RenamePlan:
+    """Rearma índices y esquema si otra tarjeta ya los cambió.
+
+    Los archivos movidos conservan el hash aprobado. Si uno de esos cambió
+    en disco, el chequeo optimista sigue frenando la tarjeta.
+    """
+    drifted = {
+        update.path
+        for update in plan.file_updates
+        if _is_derived(update.path) and _file_sha(vault_root, update.path) != update.expected_sha256
+    }
+    if not drifted:
+        return plan
+    try:
+        fresh = build_rename_plan(vault_root, plan.old_name, plan.new_name, plan.kind)
+    except AgentError:
+        return plan
+    approved_moves = {(item.old_path, item.new_path) for item in plan.file_moves}
+    fresh_moves = {(item.old_path, item.new_path) for item in fresh.file_moves}
+    if approved_moves != fresh_moves:
+        return plan
+    fresh_updates = {item.path: item for item in fresh.file_updates}
+    kept: list[PlannedFileUpdate] = []
+    for update in plan.file_updates:
+        if update.path not in drifted:
+            kept.append(update)
+            continue
+        replacement = fresh_updates.get(update.path)
+        if replacement is not None:
+            kept.append(replacement)
+    return plan.model_copy(update={"file_updates": tuple(kept)})
+
+
 def plan_digest(plan: RenamePlan) -> str:
     import json
 
@@ -1118,6 +1151,17 @@ def _inverse(mapping: dict[str, str], new_path: str) -> str:
 
 def _same(left: str, right: str) -> bool:
     return left.casefold() == right.casefold()
+
+
+def _is_derived(path: str) -> bool:
+    return path in {SCHEMA_PATH, _TASKS, _REMINDERS} or path.endswith(f"/{INDEX_NAME}")
+
+
+def _file_sha(vault_root: Path, relative: str) -> str | None:
+    path = vault_root / relative
+    if not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _sha_text(text: str) -> str:

@@ -41,6 +41,7 @@ from obsidian_okf_assistant.agent.vault_rename import (
     RenameRolledBack,
     execute_rename_plan,
     plan_digest,
+    rebase_rename_plan,
 )
 from obsidian_okf_assistant.memory.engine import MemoryEngine
 from obsidian_okf_assistant.memory.models import OperationalEventType
@@ -305,9 +306,9 @@ class ApprovalService:
             self._move(mutation.task_id, TaskStatus.EXPIRED, moment)
             raise ApprovalError(f"la tarjeta {command_id} está vencida")
         kind, payload = self._checked_payload(card)
+        self._mark_running(mutation.task_id, moment)
         self.store.consume_approval(command_id, moment)
         self.store.transition_mutation(command_id, MutationStatus.DISPATCHED, moment)
-        self._move(mutation.task_id, TaskStatus.RUNNING, moment)
         self._event(OperationalEventType.TOOL_INVOKED, f"{actor} {command_id}", moment)
         try:
             self._apply(command_id, kind, payload)
@@ -606,7 +607,7 @@ class ApprovalService:
         raw_plan = payload.get("plan")
         if not isinstance(raw_plan, dict):
             raise ApprovalError("falta el plan de renombre")
-        plan = RenamePlan.model_validate(raw_plan)
+        plan = rebase_rename_plan(self.vault.vault_root, RenamePlan.model_validate(raw_plan))
         blocked = self._blocked_plan_path(plan.touched_paths(), ignore=command_id)
         if blocked is not None:
             raise ApprovalError(f"{blocked} tiene una mutación en curso")
@@ -657,6 +658,12 @@ class ApprovalService:
         if expected != card.expected_sha256:
             raise ApprovalError(f"expected_sha256 de {card.command_id} no coincide")
         return kind, payload
+
+    def _mark_running(self, task_id: str, moment: datetime) -> None:
+        task = self.store.get_task(task_id)
+        if task.status is TaskStatus.RUNNING:
+            return
+        self._move(task_id, TaskStatus.RUNNING, moment)
 
     def _park(self, task_id: str, moment: datetime) -> None:
         task = self.store.get_task(task_id)
