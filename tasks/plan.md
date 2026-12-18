@@ -269,3 +269,27 @@ TR2-T1 Vault-First y resync periódico
 - Google Calendar.
 - Git dentro del vault del usuario.
 - Cambios a `concept_id`, `chunk_id` o `shared/fixtures`.
+
+# Plan — Orquestación de notas
+
+Spec: [`specs/SPEC-note-orchestration.md`](../specs/SPEC-note-orchestration.md).
+
+```text
+NO-T1 Catálogo del esquema y andamiaje de áreas
+  → NO-T2 Ruteo, capture_note y tarjetas move/merge
+    → NO-T3 assistant organize y Telegram /organize
+```
+
+## Decisiones que las tareas tienen que respetar
+
+- `<AreaFolder>/` y `<AreaFolder>/_index.md` se crean al aprobar el esquema y al arrancar si el archivo ya existe. Las subcarpetas de tipo se crean cuando entra una nota.
+- El índice solo se reescribe entre los marcadores `assistant:index`. No hay backup de esa escritura.
+- Un tag nuevo se acepta y se nombra en la respuesta.
+- `/organize` emite una tarjeta por nota accionable. La confianza baja se queda en `Inbox/`.
+- `shared/fixtures` no se toca. El prefijo estático no cambia entre turnos.
+
+## Fuera de NO-T1 y NO-T2
+
+- El subcomando de la CLI y `/organize` de Telegram (NO-T3).
+- Git dentro del vault del usuario.
+- Cambios a `concept_id`, `chunk_id` o `shared/fixtures`.

@@ -1048,3 +1048,85 @@ Verificación:
 ```bash
 uv run pytest tests/channels/messaging/test_voice.py tests/channels/messaging/test_telegram_reminders.py
 ```
+
+## NO-T1 — Catálogo y andamiaje
+
+Estado: pendiente.
+
+Depende de la spec de orquestación.
+
+Criterios de aceptación:
+
+- `SchemaCatalog.load` lee `_meta/schema.md` generado o editado a mano. Sin archivo, el catálogo queda vacío.
+- Aprobar el esquema, o arrancar con el archivo ya presente, crea `<AreaFolder>/` y `_index.md` sin pisar texto manual.
+- `refresh_area_index` solo cambia el bloque entre marcadores y no crea backups.
+- Una nota bajo `<Area>/<Tipo>/` no aparece en `audit_unlinked` cuando el índice la enlaza.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/schema_catalog.py`
+- `src/obsidian_okf_assistant/agent/approvals.py`
+- `src/obsidian_okf_assistant/agent/runtime.py`
+- `tests/agent/test_schema_catalog.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_schema_catalog.py
+```
+
+## NO-T2 — Ruteo y capture_note
+
+Estado: pendiente.
+
+Depende de NO-T1.
+
+Criterios de aceptación:
+
+- Confianza alta crea `<Area>/<Tipo>/<slug>.md`, el índice la lista y la auditoría no la marca suelta.
+- Un tag nuevo se guarda normalizado y sale en `new_tags`.
+- Confianza baja o JSON roto cae en `Inbox/` sin perder el texto.
+- Un wikilink o un `target_concept_id` inventado no se escribe.
+- `append` y el perfil `strict` generan `ApprovalCard` y no tocan el disco hasta aprobar.
+- `/organize` arma una tarjeta por nota accionable. Aprobar mueve o fusiona con backup y `.trash/`. Rechazar deja `Inbox/` igual.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/agent/note_orchestration.py`
+- `src/obsidian_okf_assistant/agent/approvals.py`
+- `src/obsidian_okf_assistant/agent/policy.py`
+- `src/obsidian_okf_assistant/agent/tools.py`
+- `src/obsidian_okf_assistant/agent/runtime.py`
+- `skills/vault-inbox-capture/SKILL.md`
+- `tests/agent/test_note_orchestration.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/agent/test_note_orchestration.py
+```
+
+## NO-T3 — CLI y Telegram
+
+Estado: pendiente.
+
+Depende de NO-T2.
+
+Criterios de aceptación:
+
+- `assistant organize --dry-run` muestra el plan y no crea tarjetas.
+- Sin `--dry-run`, hay una tarjeta por nota accionable.
+- `/organize` con `Inbox/` vacío responde que no hay notas. Con notas, manda una tarjeta `ap:`/`rj:` por cada accionable.
+
+Archivos:
+
+- `src/obsidian_okf_assistant/channels/cli/app.py`
+- `src/obsidian_okf_assistant/channels/messaging/telegram.py`
+- `tests/channels/cli/test_cli_organize.py`
+- `tests/channels/messaging/test_telegram_organize.py`
+
+Verificación:
+
+```bash
+uv run pytest tests/channels/cli/test_cli_organize.py tests/channels/messaging/test_telegram_organize.py
+```
