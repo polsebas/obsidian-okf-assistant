@@ -128,6 +128,13 @@ def build_agent_tools(gateway: ToolGateway) -> list[Callable[..., str]]:
         """Anota un hecho semántico de la sesión."""
         return _call(gateway, "record_semantic_fact", {"fact_id": fact_id, "text": text})
 
+    def capture_note(content: str, title_hint: str | None = None) -> str:
+        """Guarda lo que dijo la persona. Python elige la carpeta."""
+        payload: dict[str, object] = {"content": content}
+        if title_hint is not None:
+            payload["title_hint"] = title_hint
+        return _call(gateway, "capture_note", payload)
+
     def create_inbox_note(source_path: str, content: str) -> str:
         """Crea una nota nueva estrictamente bajo Inbox/."""
         return _call(
@@ -228,6 +235,7 @@ def build_agent_tools(gateway: ToolGateway) -> list[Callable[..., str]]:
         load_skill,
         load_skill_resource,
         record_semantic_fact,
+        capture_note,
         create_inbox_note,
         propose_write,
         propose_delete,

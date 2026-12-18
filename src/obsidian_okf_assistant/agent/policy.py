@@ -116,6 +116,13 @@ class RecordSemanticFactPayload(BaseModel):
     category: SemanticCategory = SemanticCategory.FACT
 
 
+class CaptureNotePayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    content: str
+    title_hint: str | None = None
+
+
 class CreateInboxNotePayload(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -195,6 +202,7 @@ _SCHEMAS: dict[str, type[BaseModel]] = {
     "load_skill": LoadSkillPayload,
     "load_skill_resource": LoadSkillResourcePayload,
     "record_semantic_fact": RecordSemanticFactPayload,
+    "capture_note": CaptureNotePayload,
     "create_inbox_note": CreateInboxNotePayload,
     "propose_write": ProposeWritePayload,
     "propose_delete": ProposeDeletePayload,
@@ -284,6 +292,15 @@ class PolicyEngine:
                 risk=RiskClass.MEDIUM,
                 effect=PolicyEffect.EXECUTE,
             )
+        if tool_name == "capture_note":
+            text = str(getattr(payload, "content", "")).strip()
+            if text == "":
+                raise PolicyDeniedError("falta el texto de la nota")
+            return PolicyDecision(
+                tool_name=tool_name,
+                risk=RiskClass.MEDIUM,
+                effect=PolicyEffect.EXECUTE,
+            )
         if tool_name == "create_inbox_note":
             decision = self._inbox(payload)
             if self.inbox_mode == "approval_gated":
@@ -327,12 +344,14 @@ class ToolGateway:
         approvals: ApprovalPreparer,
         tasks: TaskReminderService | None = None,
         clock: Callable[[], datetime] | None = None,
+        orchestrator: object | None = None,
     ) -> None:
         self.policy = policy
         self.memory = memory
         self.vault = vault
         self.skills = skills
         self.approvals = approvals
+        self.orchestrator = orchestrator
         self._clock = clock or (lambda: datetime.now(UTC))
         self.tasks = tasks or TaskReminderService(policy.store, clock_fn=self._clock)
 
@@ -399,6 +418,8 @@ class ToolGateway:
             return stored.fact_id
         if decision.tool_name in _TASK_READ or decision.tool_name in _TASK_WRITE:
             return self._run_task(payload)
+        if isinstance(payload, CaptureNotePayload):
+            return self._capture(payload)
         if isinstance(payload, CreateInboxNotePayload) and decision.effect is PolicyEffect.PREPARE:
             return self._prepare_inbox(payload)
         if isinstance(payload, CreateInboxNotePayload):
@@ -455,6 +476,23 @@ class ToolGateway:
         except AgentError as exc:
             raise PolicyDeniedError(str(exc)) from exc
         raise PolicyDeniedError(f"efecto no permitido para {type(payload).__name__}")
+
+    def _capture(self, payload: CaptureNotePayload) -> str:
+        from obsidian_okf_assistant.agent.note_orchestration import NoteOrchestrator
+        from obsidian_okf_assistant.agent.tools import turn_task_id
+
+        task_id = turn_task_id()
+        if task_id is None or task_id.strip() == "":
+            raise PolicyDeniedError("falta la tarea del turno")
+        orchestrator = self.orchestrator
+        if not isinstance(orchestrator, NoteOrchestrator):
+            raise PolicyDeniedError("falta el orquestador")
+        return orchestrator.capture(
+            payload.content,
+            payload.title_hint,
+            task_id=task_id,
+            inbox_mode=self.policy.inbox_mode,
+        )
 
     def _prepare_inbox(self, payload: CreateInboxNotePayload) -> str:
         from obsidian_okf_assistant.agent.tools import turn_task_id

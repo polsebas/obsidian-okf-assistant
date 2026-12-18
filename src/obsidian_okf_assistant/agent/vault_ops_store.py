@@ -136,6 +136,11 @@ class VaultOpsStore:
         self._snapshot: dict[str, tuple[int, int] | None] = {}
         self._capture_snapshot()
 
+    def mark_dirty(self) -> None:
+        """El próximo tick puede resincronizar el grafo."""
+        with self._lock:
+            self._dirty = True
+
     def file_exists(self, relative: str) -> bool:
         with self._lock:
             return self._is_file(relative)

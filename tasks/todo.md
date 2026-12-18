@@ -1051,7 +1051,7 @@ uv run pytest tests/channels/messaging/test_voice.py tests/channels/messaging/te
 
 ## NO-T1 — Catálogo y andamiaje
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de la spec de orquestación.
 
@@ -1077,7 +1077,7 @@ uv run pytest tests/agent/test_schema_catalog.py
 
 ## NO-T2 — Ruteo y capture_note
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de NO-T1.
 
@@ -1108,7 +1108,7 @@ uv run pytest tests/agent/test_note_orchestration.py
 
 ## NO-T3 — CLI y Telegram
 
-Estado: pendiente.
+Estado: completada.
 
 Depende de NO-T2.
 

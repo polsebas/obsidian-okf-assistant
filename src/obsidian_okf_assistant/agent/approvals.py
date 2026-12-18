@@ -62,6 +62,7 @@ class ApprovalService:
         self.memory = memory
         self.config = config or RuntimeConfig()
         self._clock = clock or (lambda: datetime.now(UTC))
+        self.after_note: Callable[[str], None] | None = None
 
     def prepare_write(
         self,
@@ -179,6 +180,52 @@ class ApprovalService:
         )
         self._park(task_id, moment)
         return card
+
+    def prepare_move(
+        self,
+        task_id: str,
+        *,
+        source_path: str,
+        destination_path: str,
+        content: str,
+        area_id: str,
+        summary: str,
+    ) -> ApprovalCard:
+        return self._prepare_relocation(
+            task_id,
+            kind="move",
+            source_path=source_path,
+            destination_path=destination_path,
+            content=content,
+            area_id=area_id,
+            summary=summary,
+            destination_expected=None,
+        )
+
+    def prepare_merge(
+        self,
+        task_id: str,
+        *,
+        source_path: str,
+        destination_path: str,
+        content: str,
+        area_id: str,
+        summary: str,
+    ) -> ApprovalCard:
+        origin = resolve_inside_vault(self.vault.vault_root, destination_path)
+        if not origin.is_file():
+            raise ApprovalError(f"la nota no existe: {destination_path}")
+        destination_expected = hashlib.sha256(origin.read_bytes()).hexdigest()
+        return self._prepare_relocation(
+            task_id,
+            kind="merge",
+            source_path=source_path,
+            destination_path=destination_path,
+            content=content,
+            area_id=area_id,
+            summary=summary,
+            destination_expected=destination_expected,
+        )
 
     def prepare_onboarding_commit(
         self,
@@ -335,6 +382,8 @@ class ApprovalService:
             return self._manual(command_id, mutation.task_id, moment)
         if kind == "delete":
             outcome = _delete_outcome(self.vault, mutation.source_path, _optional_str(parsed, "expected_sha256"))
+        elif kind in {"move", "merge"}:
+            outcome = _relocation_outcome(self.vault, parsed)
         else:
             outcome = _write_outcome(
                 self.vault,
@@ -360,6 +409,15 @@ class ApprovalService:
     def _apply(self, command_id: str, kind: str, payload: dict[str, object]) -> None:
         if kind == "onboarding_commit":
             publish_schema_commit(self.vault, payload)
+            from obsidian_okf_assistant.agent.schema_catalog import (
+                SchemaCatalog,
+                materialize_area_scaffolding,
+            )
+
+            materialize_area_scaffolding(
+                self.vault.vault_root,
+                SchemaCatalog.load(self.vault.vault_root),
+            )
             current = self.store.get_onboarding_state()
             self.store.save_onboarding_state(
                 current.model_copy(
@@ -370,6 +428,9 @@ class ApprovalService:
                 ),
                 self._clock(),
             )
+            return
+        if kind in {"move", "merge"}:
+            self._apply_relocation(command_id, payload)
             return
         if kind == "delete":
             expected = _optional_str(payload, "expected_sha256")
@@ -388,6 +449,99 @@ class ApprovalService:
                 expected_sha256=_optional_str(payload, "expected_sha256"),
             )
         )
+        self._notify(_required_str(payload, "source_path"))
+
+    def _prepare_relocation(
+        self,
+        task_id: str,
+        *,
+        kind: str,
+        source_path: str,
+        destination_path: str,
+        content: str,
+        area_id: str,
+        summary: str,
+        destination_expected: str | None,
+    ) -> ApprovalCard:
+        moment = self._clock()
+        origin = resolve_inside_vault(self.vault.vault_root, source_path)
+        if not origin.is_file():
+            raise ApprovalError(f"la nota no existe: {source_path}")
+        source_expected = hashlib.sha256(origin.read_bytes()).hexdigest()
+        proposed = sha256_text(content)
+        diff = _unified(destination_path, "", content)
+        if destination_expected is not None:
+            current = resolve_inside_vault(self.vault.vault_root, destination_path).read_text(
+                encoding="utf-8"
+            )
+            diff = _unified(destination_path, current, content)
+        payload: dict[str, object] = {
+            "area_id": area_id,
+            "destination_expected_sha256": destination_expected,
+            "destination_path": destination_path,
+            "expected_sha256": source_expected,
+            "kind": kind,
+            "proposed_content": content,
+            "proposed_sha256": proposed,
+            "source_expected_sha256": source_expected,
+            "source_path": source_path,
+        }
+        digest = _relocation_hash(payload)
+        command_id = _command_id(kind)
+        self.store.create_mutation(
+            command_id=command_id,
+            task_id=task_id,
+            source_path=source_path,
+            created_at=moment,
+            risk=RiskClass.HIGH,
+            expected_sha256=source_expected,
+        )
+        self.store.set_mutation_payload(command_id, kind=kind, payload_json=_dump(payload))
+        self.store.transition_mutation(
+            command_id,
+            MutationStatus.PREPARED,
+            moment,
+            approved_payload_hash=digest,
+        )
+        card = self.store.create_approval_card(
+            command_id=command_id,
+            approved_payload_hash=digest,
+            expected_sha256=source_expected,
+            unified_diff=_with_summary(summary, diff),
+            created_at=moment,
+            ttl_seconds=self.config.approval_ttl_seconds,
+        )
+        self._park(task_id, moment)
+        return card
+
+    def _apply_relocation(self, command_id: str, payload: dict[str, object]) -> None:
+        source_path = _required_str(payload, "source_path")
+        destination_path = _required_str(payload, "destination_path")
+        content = _required_str(payload, "proposed_content")
+        _assert_hash(self.vault, source_path, _required_str(payload, "source_expected_sha256"))
+        _assert_hash(self.vault, destination_path, _optional_str(payload, "destination_expected_sha256"))
+        self.vault.write_note_atomic(
+            WriteRequest(
+                source_path=destination_path,
+                content=content,
+                expected_sha256=_optional_str(payload, "destination_expected_sha256"),
+            )
+        )
+        written = resolve_inside_vault(self.vault.vault_root, destination_path)
+        if not written.is_file():
+            raise ApprovalError(f"no quedó escrito {destination_path}")
+        self.vault.delete(
+            DeleteRequest(
+                source_path=source_path,
+                command_id=command_id,
+                expected_sha256=_required_str(payload, "source_expected_sha256"),
+            )
+        )
+        self._notify(destination_path)
+
+    def _notify(self, source_path: str) -> None:
+        if self.after_note is not None:
+            self.after_note(source_path)
 
     def _checked_payload(self, card: ApprovalCard) -> tuple[str, dict[str, object]]:
         kind, raw = self.store.mutation_payload(card.command_id)
@@ -399,8 +553,9 @@ class ApprovalService:
             raise ApprovalError(f"el hash de {card.command_id} no coincide")
         if kind == "onboarding_commit":
             return kind, payload
-        if kind == "write":
-            content = _required_str(payload, "content")
+        if kind in {"write", "move", "merge"}:
+            content_key = "content" if kind == "write" else "proposed_content"
+            content = _required_str(payload, content_key)
             if sha256_text(content) != _required_str(payload, "proposed_sha256"):
                 raise ApprovalError(f"proposed_sha256 de {card.command_id} no coincide")
         expected = _optional_str(payload, "expected_sha256")
@@ -495,6 +650,8 @@ def _payload_digest(kind: str, payload: dict[str, object]) -> str:
             _required_str(payload, "source_path"),
             _required_str(payload, "expected_sha256"),
         )
+    if kind in {"move", "merge"}:
+        return _relocation_hash(payload)
     return sha256_text(
         "\n".join(
             (
@@ -502,6 +659,58 @@ def _payload_digest(kind: str, payload: dict[str, object]) -> str:
                 _optional_str(payload, "expected_sha256") or "",
                 _required_str(payload, "content"),
             )
+        )
+    )
+
+
+def _relocation_hash(payload: dict[str, object]) -> str:
+    return sha256_text(
+        "\n".join(
+            (
+                _required_str(payload, "kind"),
+                _required_str(payload, "source_path"),
+                _required_str(payload, "destination_path"),
+                _required_str(payload, "source_expected_sha256"),
+                _optional_str(payload, "destination_expected_sha256") or "",
+                _required_str(payload, "proposed_content"),
+                _required_str(payload, "area_id"),
+            )
+        )
+    )
+
+
+def _assert_hash(vault: VaultRepository, source_path: str, expected: str | None) -> None:
+    path = resolve_inside_vault(vault.vault_root, source_path)
+    if expected is None:
+        if path.is_file():
+            raise VaultConflictError("se esperaba un archivo nuevo")
+        return
+    if not path.is_file():
+        raise VaultConflictError("el archivo no existe")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if digest != expected:
+        raise VaultConflictError("sha256 distinto")
+
+
+def _relocation_outcome(vault: VaultRepository, payload: dict[str, object]) -> str:
+    destination = resolve_inside_vault(vault.vault_root, _required_str(payload, "destination_path"))
+    source = resolve_inside_vault(vault.vault_root, _required_str(payload, "source_path"))
+    proposed = _required_str(payload, "proposed_sha256")
+    dest_ok = destination.is_file() and hashlib.sha256(destination.read_bytes()).hexdigest() == proposed
+    if dest_ok and not source.is_file():
+        return "succeeded"
+    if not destination.is_file() and source.is_file():
+        return "rejected"
+    return "manual"
+
+
+def _unified(source_path: str, old: str, new: str) -> str:
+    return "".join(
+        difflib.unified_diff(
+            old.splitlines(keepends=True),
+            new.splitlines(keepends=True),
+            fromfile=source_path,
+            tofile=source_path,
         )
     )
 

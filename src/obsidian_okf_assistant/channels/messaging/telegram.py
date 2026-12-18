@@ -71,12 +71,13 @@ _COMMANDS = frozenset(
         "/done",
         "/reminders",
         "/cancel",
+        "/organize",
     }
 )
 _HELP = (
     "Asistente OKF.\n"
     "Mandame texto o un audio.\n"
-    "Comandos: /sync, /audit, /cards, /tasks, /done, /reminders, /cancel, /help.\n"
+    "Comandos: /sync, /audit, /cards, /tasks, /done, /reminders, /cancel, /organize, /help.\n"
     "Las mutaciones llegan como tarjeta con botones."
 )
 _VOICE_TOO_BIG = (
@@ -626,6 +627,9 @@ class TelegramBridge:
                 f"Sync +{report.added} ~{report.updated} -{report.deleted} ={report.unchanged}",
             )
             return
+        if name == "/organize":
+            self._organize(chat_id)
+            return
         if name == "/audit":
             paths = self.runtime.vault.audit_unlinked()
             if not paths:
@@ -754,6 +758,30 @@ class TelegramBridge:
 
     def _allowed(self, user_id: int) -> bool:
         return user_id in self.settings.allowed_user_ids
+
+    def _organize(self, chat_id: int) -> None:
+        report = self.runtime.plan_inbox_organization(task_id=f"tg-{chat_id}")
+        if not report.items:
+            self._send(chat_id, "Inbox está vacío, no hay notas para ordenar.")
+            return
+        kept = [item.source_path for item in report.items if item.disposition == "keep_in_inbox"]
+        for item in report.items:
+            if item.command_id is None:
+                continue
+            card = self.runtime.get_card(item.command_id)
+            destination = item.destination_path or ""
+            tags = ", ".join(f"#{tag}" for tag in item.tags)
+            links = ", ".join(item.related_concepts)
+            detail = f"{item.source_path} → {destination}"
+            if tags:
+                detail = f"{detail}\ntags: {tags}"
+            if links:
+                detail = f"{detail}\nenlaces: {links}"
+            self._send(chat_id, detail)
+            self._send_card(chat_id, card)
+        if kept:
+            lines = ["Quedaron en Inbox/ por baja confianza:", *(f"- {path}" for path in kept)]
+            self._send(chat_id, "\n".join(lines))
 
     def _remember_chat(self, chat_id: int) -> None:
         record = getattr(self.runtime, "record_channel_chat_id", None)

@@ -33,6 +33,7 @@ from obsidian_okf_assistant.agent.models import (
     TurnRequest,
     TurnResult,
 )
+from obsidian_okf_assistant.agent.note_orchestration import NoteOrchestrator, OrganizeReport
 from obsidian_okf_assistant.agent.onboarding import (
     CARD_MESSAGE,
     CLARIFY_MESSAGE,
@@ -48,6 +49,11 @@ from obsidian_okf_assistant.agent.onboarding import (
     render_schema_tree,
 )
 from obsidian_okf_assistant.agent.policy import PolicyEngine, ToolGateway, load_inbox_mode
+from obsidian_okf_assistant.agent.schema_catalog import (
+    SchemaCatalog,
+    materialize_area_scaffolding,
+    refresh_area_index,
+)
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
 from obsidian_okf_assistant.agent.tasks_reminders import (
@@ -78,12 +84,14 @@ _CONSTITUTION = (
 )
 _TOOL_RULES = (
     "Herramientas: read_note, search_memory, expand_evidence, audit_unlinked, "
-    "load_skill, load_skill_resource, record_semantic_fact, create_inbox_note, "
+    "load_skill, load_skill_resource, record_semantic_fact, capture_note, create_inbox_note, "
     "propose_write, propose_delete, "
     "add_task, list_tasks, complete_task, schedule_reminder, list_reminders, cancel_reminder. "
     "add_task guarda un pendiente por ámbito y no escribe archivos. "
     "schedule_reminder solo si la persona pidió un aviso, usando el canal del bloque dinámico. "
     "No ofrezcas recordatorios por tu cuenta. "
+    "Para guardar lo que dice la persona, usá capture_note(content=...) "
+    "sin inventar frontmatter, rutas ni wikilinks. "
     "Para crear una nota nueva rápida en Inbox/: "
     'create_inbox_note(source_path="Inbox/<slug>.md", content="...") '
     "con frontmatter mínimo (type: note). "
@@ -156,6 +164,17 @@ class AssistantRuntime:
             config=self.config,
             clock=self._clock,
         )
+        self.approvals.after_note = self._after_routed_note
+        self.orchestrator = NoteOrchestrator(
+            vault=vault,
+            memory=memory,
+            classify_fn=self._model_text,
+            approvals=self.approvals,
+            mark_dirty=self.vault_ops.mark_dirty,
+            ensure_task=self._touch_task,
+            clock_fn=self._clock,
+            timezone_name=self.timezone_name,
+        )
         self.gateway = ToolGateway(
             policy=self.policy,
             memory=memory,
@@ -164,7 +183,9 @@ class AssistantRuntime:
             approvals=self.approvals,
             tasks=self.tasks,
             clock=self._clock,
+            orchestrator=self.orchestrator,
         )
+        self._ensure_area_scaffolding()
         self.tools = build_agent_tools(self.gateway)
         self._static_prefix = _static_prefix(skills)
         self._use_model_chain = model is None
@@ -481,6 +502,53 @@ class AssistantRuntime:
 
     def sync_vault(self) -> SyncReport:
         return self.memory.sync_vault()
+
+    def capture_note(
+        self,
+        content: str,
+        title_hint: str | None = None,
+        *,
+        task_id: str = "consulta",
+    ) -> str:
+        self.ensure_task(task_id, "captura")
+        token = start_turn_task(task_id)
+        try:
+            payload: dict[str, object] = {"content": content}
+            if title_hint is not None:
+                payload["title_hint"] = title_hint
+            return self.gateway.invoke("capture_note", payload)
+        finally:
+            finish_turn_task(token)
+
+    def plan_inbox_organization(
+        self,
+        limit: int = 10,
+        *,
+        dry_run: bool = False,
+        task_id: str = "organize",
+    ) -> OrganizeReport:
+        self.ensure_task(task_id, "organizar")
+        return self.orchestrator.plan_inbox_organization(
+            limit=limit,
+            dry_run=dry_run,
+            task_id=task_id,
+        )
+
+    def _touch_task(self, task_id: str, title: str) -> None:
+        self.ensure_task(task_id, title)
+
+    def _ensure_area_scaffolding(self) -> None:
+        catalog = SchemaCatalog.load(self.vault.vault_root)
+        created = materialize_area_scaffolding(self.vault.vault_root, catalog)
+        if created:
+            self.vault_ops.mark_dirty()
+
+    def _after_routed_note(self, source_path: str) -> None:
+        catalog = SchemaCatalog.load(self.vault.vault_root)
+        area = catalog.area_for_path(source_path)
+        if area is not None:
+            refresh_area_index(self.vault.vault_root, area)
+        self.vault_ops.mark_dirty()
 
     def maybe_sync_vault(self, interval_seconds: int = 300, force: bool = False) -> bool:
         return self.vault_ops.maybe_sync_vault(

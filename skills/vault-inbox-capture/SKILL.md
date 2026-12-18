@@ -1,28 +1,21 @@
 ---
 name: vault-inbox-capture
 description: >-
-  Captura notas rápidas en Inbox/ cuando el usuario quiere volcar una idea,
-  un enlace o un pendiente sin clasificarlo. Usar ante pedidos de capturar,
-  anotar en la bandeja o dejar una nota rápida en el espacio de notas.
+  Guarda lo que la persona quiere anotar. Usar ante un pedido de capturar,
+  anotar o dejar una nota. Python elige la carpeta.
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
   author: obsidian-okf-assistant
 ---
 
-# Captura en Inbox
+# Captura de notas
 
-Usar cuando el usuario trae una idea suelta, un enlace o un pendiente y todavía no corresponde archivarlo en el grafo.
-
-## Cuándo capturar
-
-- Pide anotar, capturar o dejar algo en la bandeja.
-- El destino dentro del vault no está definido.
-- No hay que modificar notas que ya existen.
+Usar `capture_note` con el texto limpio de la persona. No inventes frontmatter, rutas ni wikilinks.
 
 ## Cómo
 
-1. Crear una nota nueva únicamente bajo `Inbox/`.
-2. No mutar rutas fuera de `Inbox/`.
-3. No inicializar Git ni correr comandos `git` en el vault.
+1. Llamar a `capture_note(content=..., title_hint=...)` con lo que dijo, sin armar el archivo.
+2. Decir en una frase dónde quedó (`source_path`).
+3. Si `new_tags` no está vacío, avisar: `Agregué el tag nuevo `#tag`; si querés fijarlo sumalo a `_meta/schema.md`.
 
-La escritura la hace código determinista de `okf-vault` (escritura atómica). Esta skill solo decide que el lugar es `Inbox/`.
+`create_inbox_note` queda para una nota que ya está armada y va directo a `Inbox/`. No edites una nota existente: eso lo resuelve la tarjeta.

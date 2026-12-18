@@ -20,6 +20,7 @@ from obsidian_okf_assistant.agent.models import (
     TurnRequest,
     TurnResult,
 )
+from obsidian_okf_assistant.agent.note_orchestration import OrganizeReport
 from obsidian_okf_assistant.agent.runtime import AssistantRuntime
 from obsidian_okf_assistant.agent.skills_loader import SkillsLoader
 from obsidian_okf_assistant.agent.state_store import SQLiteRuntimeStore
@@ -94,6 +95,14 @@ class ChannelRuntime(Protocol):
 
     def reconcile_uncertain(self, command_id: str) -> MutationRecord:
         """Lee el disco y cierra la mutación incierta."""
+
+    def plan_inbox_organization(
+        self,
+        limit: int = 10,
+        *,
+        dry_run: bool = False,
+    ) -> OrganizeReport:
+        """Clasifica Inbox/ y, si no es un ensayo, deja una tarjeta por nota."""
 
     tasks: TaskReminderService
     timezone_name: str
@@ -195,6 +204,9 @@ def build_parser() -> argparse.ArgumentParser:
     reminder_list.add_argument("--all", action="store_true")
     reminder_cancel = reminder_commands.add_parser("cancel", help="Cancela un recordatorio activo")
     reminder_cancel.add_argument("reminder_id")
+    organize = commands.add_parser("organize", help="Propone ordenar Inbox/")
+    organize.add_argument("--dry-run", action="store_true")
+    organize.add_argument("--limit", type=int, default=10)
     return parser
 
 
@@ -348,6 +360,8 @@ def _dispatch(
         return _tasks(args, runtime, console)
     if command == "reminders":
         return _reminders(args, runtime, console)
+    if command == "organize":
+        return _organize(args, runtime, console)
     render_error(console, CLIConfigError("comando desconocido"))
     return 2
 
@@ -413,6 +427,23 @@ def _reminders(args: argparse.Namespace, runtime: ChannelRuntime, console: Conso
         return 0
     render_error(console, CLIConfigError("comando desconocido"))
     return 2
+
+
+def _organize(args: argparse.Namespace, runtime: ChannelRuntime, console: Console) -> int:
+    limit = int(args.limit)
+    report = runtime.plan_inbox_organization(limit=limit, dry_run=bool(args.dry_run))
+    if not report.items:
+        _plain(console, "Inbox está vacío, no hay notas para ordenar.")
+        return 0
+    for item in report.items:
+        if item.disposition == "keep_in_inbox":
+            _plain(console, f"queda en Inbox/: {item.source_path}")
+            continue
+        arrow = item.destination_path or ""
+        _plain(console, f"{item.disposition} {item.source_path} -> {arrow}")
+        if item.command_id is not None:
+            render_card(console, runtime.get_card(item.command_id), actor=_ACTOR)
+    return 0
 
 
 def _cards(args: argparse.Namespace, runtime: ChannelRuntime, console: Console) -> int:
